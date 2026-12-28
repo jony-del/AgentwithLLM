@@ -246,7 +246,8 @@ def test_scheduler_windows_service_receipt_upgrade_and_exact_uninstall(
     executable = tmp_path / "python.exe"
     executable.write_bytes(b"")
     receipt = tmp_path / "service.json"
-    database = tmp_path / "scheduler.sqlite3"
+    # Force the launcher branch even when pytest uses a short temporary root.
+    database = tmp_path / ("L" * 180 + ".sqlite3")
     calls: list[list[str]] = []
     monkeypatch.setattr(scheduler_service.sys, "platform", "win32")
     monkeypatch.setattr(scheduler_service, "_run", lambda argv: calls.append(argv))
@@ -287,6 +288,7 @@ def test_scheduler_windows_service_receipt_upgrade_and_exact_uninstall(
         expected_executable=executable, receipt_path=receipt
     )
     assert not receipt.exists()
+    assert not launcher.exists()
 
 
 async def test_session_worktree_create_remove_and_dirty_protection(tmp_path: Path) -> None:
