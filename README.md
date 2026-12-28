@@ -27,6 +27,22 @@ task working sets and content-version checks before edits.
 See [code intelligence](docs/code-intelligence.md) for configuration, supported languages,
 coverage semantics, compatibility and reproducible scale benchmarks.
 
+### Browsing files during a task
+
+`list_dir` shows immediate children, with directories first. After an edit in the
+same tool round it merges staged names with the workspace listing without copying
+the subtree. Commit rechecks the visible names and file types. Deeper changes alone
+do not invalidate a listing. Files read or edited separately retain their own checks.
+
+`read_text_file` uses 1-based `offset` and a default page of 2,000 lines, including
+when you pass only `offset`. Both `offset` and `limit` must be positive. When more
+lines remain, the result metadata includes `next_offset`. Default-sized pages also
+show a continuation hint. Set an explicit `limit` to get just the requested lines.
+The reader streams the entire UTF-8 file, retaining the requested page in memory.
+With code intelligence enabled, the 16 MiB file limit and full-file version check
+still apply, so edits outside the page invalidate the version. Notebooks use their
+own cell formatter.
+
 ## Reliability and retention defaults
 
 Session cleanup is enabled by default. Resumable transcripts are retained for 90 days

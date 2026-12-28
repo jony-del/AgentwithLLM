@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 from agent_core.codeintel.budget import QueryBudget
@@ -35,6 +36,14 @@ def contained(root: Path, raw: str, *, secrets: bool = False) -> Path:
 
 def read_snapshot(root: Path, raw: str, budget: QueryBudget, *, revision: int = 0,
                   allow_secret: bool = False) -> tuple[bytes, FileVersion]:
+    data = bytearray()
+    version = stream_snapshot(root, raw, budget, data.extend, revision=revision, allow_secret=allow_secret)
+    return bytes(data), version
+
+
+def stream_snapshot(root: Path, raw: str, budget: QueryBudget, consume: Callable[[bytes], None], *,
+                    revision: int = 0, allow_secret: bool = False) -> FileVersion:
+    """Feed chunks to a local consumer. Use its result only after the version is verified."""
     path = contained(root, raw, secrets=allow_secret)
     from agent_core.tools.base import current_execution_context
     context = current_execution_context()
@@ -47,25 +56,27 @@ def read_snapshot(root: Path, raw: str, budget: QueryBudget, *, revision: int = 
     if before.st_size > budget.config.max_file_bytes:
         raise BudgetError("file_size_limit")
     budget.consume(files=1)
-    data = bytearray()
+    hasher = hashlib.sha256()
+    remaining = budget.config.max_file_bytes
     with path.open("rb") as handle:
         while True:
             budget.check()
-            chunk = handle.read(min(65536, budget.config.max_file_bytes - len(data) + 1))
+            chunk = handle.read(min(65536, remaining + 1))
             if not chunk:
                 break
             budget.consume(bytes=len(chunk))
-            data.extend(chunk)
-            if len(data) > budget.config.max_file_bytes:
+            remaining -= len(chunk)
+            if remaining < 0:
                 raise BudgetError("file_size_limit")
+            hasher.update(chunk)
+            consume(chunk)
     after = path.stat()
     if (before.st_mtime_ns, before.st_size, before.st_ino) != (after.st_mtime_ns, after.st_size, after.st_ino):
         raise StaleEvidence(f"file changed during read: {raw}")
-    digest = hashlib.sha256(data).hexdigest()
+    digest = hasher.hexdigest()
     if view is not None and root == view.execution_root() and hasattr(view, "observe_query_read"):
         view.observe_query_read(relative, digest)
-    version = FileVersion(worktree_id(root), relative, digest, revision)
-    return bytes(data), version
+    return FileVersion(worktree_id(root), relative, digest, revision)
 
 
 class BudgetError(ValueError):

@@ -352,6 +352,27 @@ def _ignore_snapshot(_directory: str, names: list[str]) -> set[str]:
     return {name for name in names if name in _SNAPSHOT_IGNORES}
 
 
+def _directory_snapshot(root: Path, relative: Path, *, overlay: bool = False) -> tuple[str, dict[str, bool]]:
+    """Capture only the names and kinds visible to list_dir, without reading file contents."""
+    path = root / relative
+    if not path.is_relative_to(root) or path.resolve() != path:
+        raise RuntimeError(f"redirected transaction listing: {relative}")
+    kind = _path_kind(path)
+    if kind != "directory" or (not overlay and _SNAPSHOT_IGNORES.intersection(relative.parts)):
+        return kind, {}
+    entries = {}
+    with os.scandir(path) as children:
+        for child in children:
+            if not overlay and child.name in _SNAPSHOT_IGNORES:
+                continue
+            if child.is_symlink() or (
+                os.name == "nt" and getattr(child.stat(follow_symlinks=False), "st_reparse_tag", False)
+            ):
+                raise RuntimeError(f"redirected transaction entry: {relative / child.name}")
+            entries[child.name] = child.is_dir(follow_symlinks=False)
+    return kind, entries
+
+
 class JournalWriteError(RuntimeError):
     """A required execution-journal transition could not be made durable."""
 
@@ -1474,6 +1495,7 @@ class WorkspaceTransaction:
         self._declared_scopes: set[tuple[str, str, bool]] = set()
         self._query_reads: dict[str, str] = {}
         self._query_dirs: dict[str, tuple[int, int, int]] = {}
+        self._listings: dict[Path, tuple[str, dict[str, bool]]] = {}
         self.overlay.mkdir(parents=True, exist_ok=True)
         self.journal.record(RecoveryState.TRANSACTION_OPENED, overlay=str(self._container), workspace=str(self.workspace))
 
@@ -1575,6 +1597,28 @@ class WorkspaceTransaction:
     def observe_query_read(self, relative: str, digest: str) -> None:
         if relative not in self._baseline:
             self._query_reads.setdefault(relative, digest)
+
+    def query_directory(self, relative: Path) -> dict[str, bool] | None:
+        """Merge one directory with staged changes. None means the target is absent."""
+        # Repeated calls share the same baseline but see the latest staged writes.
+        snapshot = self._listings.get(relative)
+        if snapshot is None:
+            snapshot = self._listings.setdefault(relative, _directory_snapshot(self.workspace, relative))
+        kind, entries = snapshot
+        staged_kind, staged = _directory_snapshot(self.overlay, relative, overlay=True)
+        if staged_kind != "missing" or relative.as_posix() in self._baseline:
+            kind = staged_kind
+        if kind == "missing":
+            return None
+        if kind == "file":
+            return {relative.name: False}
+        # A materialized file absent from the overlay has been deleted this turn.
+        visible = {
+            name: is_dir for name, is_dir in entries.items()
+            if (relative / name).as_posix() not in self._baseline
+        }
+        visible.update(staged)
+        return visible
 
     def query_files(self, relative: Path, budget: Any, ignored: frozenset[str]):
         from agent_core.codeintel.scanning import walk_files
@@ -1734,6 +1778,9 @@ class WorkspaceTransaction:
             stat = (self.workspace / relative).stat()
             if (stat.st_mtime_ns, stat.st_size, stat.st_ino) != fingerprint:
                 raise RuntimeError(f"workspace query membership changed during tool turn: {relative}")
+        for directory, listing in self._listings.items():
+            if _directory_snapshot(self.workspace, directory) != listing:
+                raise RuntimeError(f"workspace listing changed during tool turn: {directory}")
 
         recovery = self._container / "recovery"
         recovery.mkdir(parents=True, exist_ok=True)

@@ -16,12 +16,13 @@ from agent_core.tools.base import (
     ExecutionSafety,
     ResourceLock,
     Tool,
+    ToolExecutionContext,
     WorkspacePathMixin,
 )
-from agent_core.tools.builtin import ReadTextFileTool, WriteTextFileTool
+from agent_core.tools.builtin import ListDirTool, ReadTextFileTool, WriteTextFileTool
 from agent_core.tools.executor import ToolExecutor
 from agent_core.tools.registry import ToolRegistry
-from agent_core.tools.transaction import TurnExecutionJournal, WorkspaceTransaction
+from agent_core.tools.transaction import JournalStorage, TurnExecutionJournal, WorkspaceTransaction
 
 
 class _FinalOnlyCounter(Tool):
@@ -442,6 +443,87 @@ async def test_transaction_rejects_changes_outside_declared_write_lock(tmp_path:
     assert result.metadata["error_type"] == "RolledBack"
     assert not (tmp_path / "allowed.txt").exists()
     assert not (tmp_path / "outside.txt").exists()
+
+
+@pytest.fixture
+def listing_transaction(tmp_path: Path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    journal = TurnExecutionJournal(JournalStorage.local(tmp_path / "journal", workspace=root))
+    transaction = WorkspaceTransaction(root, "listing", journal=journal)
+    try:
+        yield transaction
+    finally:
+        transaction.rollback("test cleanup")
+        journal.close()
+
+
+async def _list_in_turn(transaction: WorkspaceTransaction, path: str = ".") -> ToolResult:
+    tool = ListDirTool(transaction.workspace)
+    arguments = {"path": path}
+    locks = tool.concurrency_spec(arguments).locks
+    assert locks[0].subtree and locks[0].requires_success
+    transaction.declare_resources(locks)
+    return await tool.run_with_context(arguments, ToolExecutionContext("listing", workspace_view=transaction))
+
+
+async def test_transaction_listing_merges_staged_names_without_copying_descendants(listing_transaction):
+    transaction = listing_transaction
+    root = transaction.workspace
+    (root / "src").mkdir()
+    (root / "src" / "deep.txt").write_text("old")
+    (root / ".git").mkdir()
+    (root / "README.md").write_text("docs")
+    (root / "removed.txt").write_text("bye")
+    transaction.ensure_paths([root / "new" / "test.py", root / "removed.txt"])
+    (transaction.overlay / "new").mkdir(exist_ok=True)
+    (transaction.overlay / "new" / "test.py").write_text("staged")
+    (transaction.overlay / "removed.txt").unlink()
+
+    assert (await _list_in_turn(transaction)).content == "new/\nsrc/\nREADME.md"
+    assert (await _list_in_turn(transaction, "new")).content == "test.py"
+    assert (await _list_in_turn(transaction, "README.md")).content == "README.md"
+    assert not (await _list_in_turn(transaction, "removed.txt")).ok
+    assert not (transaction.overlay / "src").exists()
+    assert not (transaction.overlay / "README.md").exists()
+    # File contents and deeper membership were never observed by list_dir.
+    (root / "src" / "other.txt").touch()
+    (root / "README.md").write_text("revised")
+    assert transaction.commit() == ["new/test.py", "removed.txt"]
+    assert (root / "README.md").read_text() == "revised"
+
+
+@pytest.mark.parametrize("change", ["added", "removed", "kind"])
+async def test_transaction_listing_rechecks_names_and_kinds_before_commit(listing_transaction, change):
+    transaction = listing_transaction
+    root = transaction.workspace
+    (root / "entry").touch()
+    transaction.ensure_paths([root / "pending.txt"])
+    (transaction.overlay / "pending.txt").write_text("staged")
+    assert (await _list_in_turn(transaction)).content == "entry\npending.txt"
+    if change == "added":
+        (root / "extra").touch()
+        transaction.ensure_paths([root / "second.txt"])
+        (transaction.overlay / "second.txt").touch()
+        assert (await _list_in_turn(transaction)).content == "entry\npending.txt\nsecond.txt"
+    else:
+        (root / "entry").unlink()
+        if change == "kind":
+            (root / "entry").mkdir()
+    with pytest.raises(RuntimeError, match="listing changed"):
+        transaction.commit()
+    assert not (root / "pending.txt").exists()
+    assert not (root / "second.txt").exists()
+
+
+async def test_transaction_listing_rejects_redirects(listing_transaction, directory_redirect, tmp_path):
+    target = tmp_path / "outside"
+    target.mkdir()
+    directory_redirect(listing_transaction.workspace / "link", target)
+    with pytest.raises(RuntimeError, match="redirected"):
+        await _list_in_turn(listing_transaction)
+    with pytest.raises(ValueError, match="escapes workspace"):
+        await _list_in_turn(listing_transaction, "link")
 
 
 def test_transaction_materializes_only_declared_paths_and_checks_conflicts(tmp_path: Path) -> None:

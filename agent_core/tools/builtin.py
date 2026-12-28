@@ -8,8 +8,10 @@ Everything here is stdlib only — no LSP/MCP or other external integrations.
 
 from __future__ import annotations
 
+import codecs
 import difflib
 import importlib.util
+import io
 import logging
 import os
 import re
@@ -39,6 +41,7 @@ from agent_core.tools.base import (
     Tool,
     WorkspacePathMixin,
     coerce_int,
+    current_execution_context,
     read_text_exact,
     write_text_exact,
 )
@@ -163,17 +166,26 @@ class ListDirTool(WorkspacePathMixin, Tool):
 
     def concurrency_spec(self, arguments: dict[str, object]) -> ConcurrencySpec:
         return ConcurrencySpec((self.workspace_lock(
-            arguments.get("path", "."), "read", subtree=True, requires_success=True
+            arguments.get("path", "."), "read", subtree=True, requires_success=True, materialize=False
         ),))
 
     def _invoke(self, arguments: dict[str, object]) -> ToolResult:
         target = self.resolve_workspace_path(arguments.get("path", "."))
-        if not target.exists():
-            return ToolResult(self.name, f"No such path: {target}", ok=False, metadata={"error_type": "NotFound"})
-        if target.is_file():
+        context = current_execution_context()
+        view = context.workspace_view if context else None
+        if view is not None and hasattr(view, "query_directory"):
+            entries = view.query_directory(target.relative_to(self.workspace))
+        elif not target.exists():
+            entries = None
+        elif target.is_file():
             return ToolResult(self.name, target.name)
-        entries = sorted(target.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
-        lines = [f"{p.name}/" if p.is_dir() else p.name for p in entries]
+        else:
+            with os.scandir(target) as children:
+                entries = {child.name: child.is_dir() for child in children}
+        if entries is None:
+            return ToolResult(self.name, f"No such path: {target}", ok=False, metadata={"error_type": "NotFound"})
+        ordered = sorted(entries.items(), key=lambda item: (not item[1], item[0].lower()))
+        lines = [f"{name}/" if is_dir else name for name, is_dir in ordered]
         return ToolResult(self.name, "\n".join(lines) if lines else "(empty directory)")
 
 
@@ -553,19 +565,49 @@ class EchoTool(Tool):
         return ToolResult(name=self.name, content=str(arguments.get("text", "")))
 
 
+class _TextPage:
+    """Count splitlines() boundaries while retaining only the requested UTF-8 window."""
+
+    def __init__(self, start: int, limit: int) -> None:
+        self.start = start
+        self.stop = start + limit
+        self.decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")(), True)
+        self.parts: list[str] = []
+        self.completed = 0
+        self.partial = False
+
+    def feed(self, chunk: bytes, *, final: bool = False) -> None:
+        # Decode even after the page ends so invalid UTF-8 anywhere still fails the read.
+        text = self.decoder.decode(chunk, final)
+        if not text:
+            return
+        lines = text.splitlines(keepends=True)
+        first = max(0, self.start - self.completed)
+        last = self.stop - self.completed
+        if first < len(lines) and last > first:
+            self.parts.append("".join(lines[first:last]))
+        # A line can span many chunks. Its fragments all have the same line index.
+        self.partial = not text.endswith(("\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"))
+        self.completed += len(lines) - self.partial
+
+    def finish(self) -> tuple[str, int]:
+        self.feed(b"", final=True)
+        return "".join(self.parts), self.completed + self.partial
+
+
 @builtin_tool
 class ReadTextFileTool(WorkspacePathMixin, Tool):
     name = "read_text_file"
     description = (
         "Read a UTF-8 text file from the current workspace. Optionally pass `offset` "
-        "(1-based start line) and/or `limit` (line count) to page through a large document."
+        "(1-based start line) and/or `limit` (default 2000 lines) to page through a large document."
     )
     input_schema = {
         "type": "object",
         "properties": {
             "path": {"type": "string"},
-            "offset": {"type": "integer", "description": "1-based first line to read (optional)."},
-            "limit": {"type": "integer", "description": "Maximum number of lines to read (optional)."},
+            "offset": {"type": "integer", "minimum": 1, "description": "1-based first line to read (optional)."},
+            "limit": {"type": "integer", "minimum": 1, "description": "Maximum number of lines to read (optional)."},
         },
         "required": ["path"],
     }
@@ -589,57 +631,49 @@ class ReadTextFileTool(WorkspacePathMixin, Tool):
 
             content, metadata = format_notebook(path)
             return ToolResult(name=self.name, content=content, metadata=metadata)
+        start = coerce_int(arguments.get("offset", 1)) - 1
+        limit = coerce_int(arguments.get("limit", _DEFAULT_READ_LINES))
+        if start < 0 or limit < 1:
+            return ToolResult(self.name, "offset and limit must be positive", ok=False,
+                              metadata={"error_type": "BadArgs"})
+        page = _TextPage(start, limit)
+        metadata = {}
         session = getattr(self, "_code_session", None)
         session_config = getattr(session, "codeintel_config", None)
         if session_config is not None and not session_config.enabled:
             # Layer disabled: plain read, no versioned evidence is issued.
-            text = path.read_text(encoding="utf-8")
-            version_metadata: dict[str, Any] | None = None
+            with path.open("rb") as handle:
+                while chunk := handle.read(65536):
+                    page.feed(chunk)
         else:
             from agent_core.codeintel.config import CodeIntelConfig
             from agent_core.codeintel.budget import QueryBudget
-            from agent_core.codeintel.snapshots import read_snapshot
-            from agent_core.tools.base import current_execution_context, current_execution_scope
-            # Bounded reads hash the exact bytes used to generate the observation.
-            data, version = read_snapshot(self.workspace, str(path.relative_to(self.workspace)),
-                QueryBudget(CodeIntelConfig(max_file_bytes=16 * 1024 * 1024), current_execution_scope()), allow_secret=True)
+            from agent_core.codeintel.snapshots import stream_snapshot
+            from agent_core.tools.base import current_execution_scope
+
+            budget = QueryBudget(CodeIntelConfig(max_file_bytes=16 * 1024 * 1024), current_execution_scope())
+            version = stream_snapshot(self.workspace, str(path.relative_to(self.workspace)), budget,
+                                      page.feed, allow_secret=True)
             context = current_execution_context()
             root = context.logical_workspace if context and context.logical_workspace else self.workspace
-            version_metadata = {**version.to_dict(), "worktree_id": worktree_id(root)}
-            text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-        offset = arguments.get("offset")
-        limit = arguments.get("limit")
-        version_fields: dict[str, Any] = {}
-        if version_metadata is not None:
-            version_fields = {"file_version": version_metadata}
-        # No paging requested: return up to DEFAULT_READ_LINES (like Claude Code's
-        # Read), with a note to page on if the file is longer. This keeps an
-        # unguided read predictable and bounded instead of dumping a huge file.
-        if offset is None and limit is None:
-            lines = text.splitlines()
-            if len(lines) <= _DEFAULT_READ_LINES:
-                return ToolResult(name=self.name, content=text,
-                                  metadata={**version_fields, "start_line": 1, "end_line": len(lines)}
-                                  if version_fields else {})
-            shown = "\n".join(lines[:_DEFAULT_READ_LINES])
-            note = (
-                f"\n[file truncated: showing 1-{_DEFAULT_READ_LINES} of {len(lines)} lines; "
-                f"pass offset={_DEFAULT_READ_LINES + 1} to continue]"
+            metadata["file_version"] = {**version.to_dict(), "worktree_id": worktree_id(root)}
+
+        text, total = page.finish()
+        end = min(start + limit, total)
+        more = end < total
+        if metadata or more:
+            metadata.update(start_line=start + 1 if start < end else None, end_line=end if start < end else None)
+        if more:
+            metadata.update(total_lines=total, shown_lines=end - start, next_offset=end + 1)
+        # Preserve the final newline for whole-file reads. Explicit pages contain only source lines.
+        if more or "offset" in arguments or "limit" in arguments:
+            text = "\n".join(text.splitlines())
+        if more and "limit" not in arguments:
+            text += (
+                f"\n[file truncated: showing {start + 1}-{end} of {total} lines; "
+                f"pass offset={end + 1} to continue]"
             )
-            return ToolResult(
-                name=self.name,
-                content=shown + note,
-                metadata={"total_lines": len(lines), "shown_lines": _DEFAULT_READ_LINES,
-                          **version_fields, "start_line": 1, "end_line": _DEFAULT_READ_LINES},
-            )
-        # Explicit paging: honor offset/limit verbatim.
-        lines = text.splitlines()
-        start = max(coerce_int(offset) - 1, 0) if offset is not None else 0
-        end = start + coerce_int(limit) if limit is not None else len(lines)
-        if not version_fields:
-            return ToolResult(name=self.name, content="\n".join(lines[start:end]))
-        return ToolResult(name=self.name, content="\n".join(lines[start:end]), metadata={
-            **version_fields, "start_line": start + 1, "end_line": min(end, len(lines))})
+        return ToolResult(name=self.name, content=text, metadata=metadata)
 
 
 @builtin_tool

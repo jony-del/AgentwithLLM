@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import subprocess
@@ -242,6 +243,72 @@ async def test_read_text_file_explicit_paging_is_exact(tmp_path: Path) -> None:
     (tmp_path / "p.txt").write_text("\n".join(f"L{i}" for i in range(100)), encoding="utf-8")
     result = await ReadTextFileTool(tmp_path).run({"path": "p.txt", "offset": 10, "limit": 3})
     assert result.content == "L9\nL10\nL11"  # offset is 1-based
+    assert result.metadata["next_offset"] == 13
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_read_text_file_continuation_stays_bounded(tmp_path: Path, enabled: bool) -> None:
+    from types import SimpleNamespace
+
+    from agent_core.codeintel.config import CodeIntelConfig
+
+    count = _DEFAULT_READ_LINES
+    data = "".join(f"row {i}\n" for i in range(1, 2 * count + 2)).encode()
+    (tmp_path / "rows.txt").write_bytes(data)
+    tool = ReadTextFileTool(tmp_path)
+    tool._code_session = SimpleNamespace(codeintel_config=CodeIntelConfig(enabled=enabled))
+    page = await tool.run({"path": "rows.txt", "offset": count + 1})
+    body, _, note = page.content.rpartition("\n")
+    assert body.splitlines() == [f"row {i}" for i in range(count + 1, 2 * count + 1)]
+    assert f"offset={2 * count + 1}" in note
+    assert page.metadata["start_line"] == count + 1
+    assert page.metadata["end_line"] == 2 * count
+    assert page.metadata["total_lines"] == 2 * count + 1
+    assert ("file_version" in page.metadata) is enabled
+    tail = await tool.run({"path": "rows.txt", "offset": page.metadata["next_offset"]})
+    assert tail.content == f"row {2 * count + 1}"
+    assert "next_offset" not in tail.metadata
+
+
+async def test_read_text_file_boundary_decoding_and_whole_file_version(tmp_path: Path) -> None:
+    from agent_core.codeintel.models import StaleEvidence
+
+    # A CRLF and a multi-byte code point each straddle a 64 KiB boundary.
+    raw = b"x" * 65535 + b"\r\n" + b"y" * 65534 + "中\rα\u2028\nlast".encode()
+    path = tmp_path / "mixed.txt"
+    path.write_bytes(raw)
+    tool = ReadTextFileTool(tmp_path)
+    page = await tool.run({"path": path.name, "offset": 2, "limit": 3})
+    assert page.content == "y" * 65534 + "中\nα\n"
+    assert page.metadata["total_lines"] == 5
+    version = page.metadata["file_version"]
+    assert version["sha256"] == hashlib.sha256(raw).hexdigest()
+    path.write_bytes(raw + b" changed outside the page")
+    with pytest.raises(StaleEvidence, match="changed since retrieval"):
+        await EditFileTool(tmp_path).run({
+            "path": path.name, "old_string": "中", "new_string": "文", "expected_version": version,
+        })
+
+
+async def test_read_text_file_validates_utf8_after_the_requested_page(tmp_path: Path) -> None:
+    (tmp_path / "bad.txt").write_bytes(b"ok\n" + b"x" * 65536 + b"\xe2")
+    with pytest.raises(UnicodeDecodeError):
+        await ReadTextFileTool(tmp_path).run({"path": "bad.txt", "limit": 1})
+
+
+@pytest.mark.parametrize("arguments", [{"offset": 0}, {"limit": -1}, {"limit": 0}])
+async def test_read_text_file_rejects_invalid_window(tmp_path: Path, arguments: dict) -> None:
+    result = await ReadTextFileTool(tmp_path).run({"path": "unused.txt", **arguments})
+    assert not result.ok and result.metadata["error_type"] == "BadArgs"
+
+
+@pytest.mark.parametrize("data", [b"", b"one\ntwo\n"])
+async def test_read_text_file_empty_page_has_no_line_range(tmp_path: Path, data: bytes) -> None:
+    (tmp_path / "empty.txt").write_bytes(data)
+    page = await ReadTextFileTool(tmp_path).run({"path": "empty.txt", "offset": 3})
+    assert page.content == ""
+    assert page.metadata["start_line"] is None and page.metadata["end_line"] is None
+    assert "next_offset" not in page.metadata
 
 
 # --- run_tests ---------------------------------------------------------------
