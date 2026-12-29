@@ -33,7 +33,7 @@ def summarize_arguments(tool_name: str, arguments: dict[str, Any]) -> dict[str, 
         lowered = key.casefold()
         if _SENSITIVE_KEY.search(lowered):
             summary[key] = "<redacted>"
-        elif lowered in {"content", "old_string", "new_string", "patch"}:
+        elif lowered in {"content", "old_string", "new_string", "patch", "argv", "args", "requested_permissions"}:
             text = str(value)
             summary[key] = _digest_summary(text)
         elif lowered == "command":
@@ -89,6 +89,8 @@ def build_permission_audit_event(
         "matched_rule": matched_rule,
         "rule_source": rule_source,
         "sandboxed": context.sandbox.will_sandbox,
+        "sandbox_backend": context.sandbox.backend,
+        "isolated_checks": context.sandbox.isolated_checks,
         "classifier_result": sanitize_log_payload(classifier_result),
         "auto_fallback": (result.metadata or {}).get("auto_fallback"),
         "failure_kind": (result.metadata or {}).get("failure_kind"),

@@ -366,6 +366,7 @@ class SessionContext:
     code_working_set: Any | None = None
     code_read_versions: dict[str, dict[str, Any]] = field(default_factory=dict)
     code_permission_rules: Any | None = None
+    scheduler_executor: Any | None = None
     notebook_reads: dict[str, dict[str, object]] = field(default_factory=dict)
     task_run: Any | None = None
     task_store: Any | None = None

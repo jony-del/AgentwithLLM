@@ -536,3 +536,17 @@ def test_child_supervisor_dir_is_scoped_per_child(tmp_path: Path) -> None:
     # The child's constructor restart-scan must not condemn the parent's live task.
     assert child.session.process_supervisor.recovered_lost_count == 0
     assert json.loads(record.read_text(encoding="utf-8"))["state"] == "running"
+
+
+def test_read_only_child_has_no_scheduler_mutations():
+    from agent_core.react import _READ_ONLY_CHILD_TOOLS
+    assert not _READ_ONLY_CHILD_TOOLS.intersection({"cron_create", "cron_delete", "cron_delivery_retry"})
+
+
+def test_worktree_does_not_inherit_parent_session_grant(tmp_path):
+    from agent_core.permissions import PermissionPolicy
+    parent = PermissionPolicy(workspace=tmp_path)
+    parent.add_session_rule("edit_file(src/app.py)")
+    child = PermissionPolicy(workspace=tmp_path / "worktree")
+    child.inherit_scoped_session_grants(parent, frozenset({"edit_file"}))
+    assert not child.rules.allow_matches("edit_file", {"path": "src/app.py"})

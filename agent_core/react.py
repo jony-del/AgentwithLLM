@@ -230,11 +230,8 @@ _READ_ONLY_CHILD_TOOLS = frozenset(
         "task_state",
         "plan_code_task",
         "sleep",
-        "cron_create",
         "cron_list",
-        "cron_delete",
         "cron_delivery_list",
-        "cron_delivery_retry",
     }
 )
 _FULL_CHILD_TOOLS = _READ_ONLY_CHILD_TOOLS | {
@@ -824,6 +821,7 @@ class ReActAgent:
         )
         self.recover_turn_journals()
         self.session.workspace_binding_setter = self._bind_execution_workspace
+        self.session.scheduler_executor = self.executor
         self.session.task_store = TaskStore(self.executor.journal_storage)
         self.session.bundle_store = BundleStore(self.executor.journal_storage)
         self._init_task_services()
@@ -1143,6 +1141,7 @@ class ReActAgent:
         await old_runtime.close()
         self.runtime = candidate
         self.executor = new_executor
+        self.session.scheduler_executor = self.executor
         self.session.task_store = TaskStore(self.executor.journal_storage)
         self.session.bundle_store = BundleStore(self.executor.journal_storage)
         self._init_task_services()
@@ -1861,6 +1860,8 @@ class ReActAgent:
         else:
             baseline = await scope.run_awaitable(self.session.capture_revision())
             contract = self._requested_task_contract or TaskContract(canonical_task, review_required=self._require_review)
+            if self.permissions.delegated_paths:
+                contract = replace(contract, allowed_paths=self.permissions.delegated_paths)
             if self._require_review and not contract.review_required:
                 contract = replace(contract, review_required=True)
             self.session.task_run = TaskRun(contract, baseline, checks_locked=self._requested_task_contract is not None)
@@ -4555,6 +4556,14 @@ class ReActAgent:
         child.session.parent_agent_id = self.session.agent_id
         child.session.agent_name = agent_name or child.session.agent_name
         child.permissions.is_subagent = True
+        child.permissions.parent_policy = self.permissions
+        child.permissions.parent_task_id = getattr(self.session.task_run, "id", None)
+        child.permissions.allow_unsandboxed_unattended = False
+        parent_task = self.session.task_run
+        if parent_task is not None:
+            child.permissions.delegated_paths = parent_task.contract.allowed_paths
+            if preset == "full" and parent_task.checks_locked:
+                child.permissions.delegated_checks = parent_task.contract.checks
         child.permissions.parent_mode = PermissionMode(self.config.permission)
         child.permissions.parent_agent_id = self.session.agent_id
         child.permissions.tool_source = ToolCallSource.SUBAGENT
@@ -4641,6 +4650,10 @@ class ReActAgent:
         started = time.monotonic()
         session_end_fired = False
         try:
+            if isinstance(child, ReActAgent) and child.permissions.delegated_checks:
+                task += "\nAvailable parent checks (register relevant checks in update_task_plan): " + json.dumps(
+                    [{"id": c.id, "argv": c.argv} for c in child.permissions.delegated_checks]
+                )
             child_parameters = inspect.signature(child.run).parameters
             if self._active_scope is not None and "execution_scope" in child_parameters:
                 result = await child.run(task, execution_scope=self._active_scope.child())
@@ -4691,11 +4704,15 @@ class ReActAgent:
             {**detail, "ok": True, "duration_s": round(time.monotonic() - started, 3)},
             [],
         )
+        requests = list(getattr(getattr(child, "permissions", None), "blocked_requests", {}).values())
+        extra = {"permission_requests": requests} if requests else {}
+        if requests:
+            result.answer += "\nBlocked child requests: " + json.dumps(requests)
         if isolated is None:
-            return AgentTaskOutcome(result.answer, result.status) if _structured else result.answer
+            return AgentTaskOutcome(result.answer, result.status, extra) if _structured else result.answer
         summary = await self._finalize_agent_worktree(isolated)
         answer = result.answer + "\n\nWorktree summary:\n" + json.dumps(summary, ensure_ascii=False, indent=2)
-        return AgentTaskOutcome(answer, result.status, {"worktree": summary}) if _structured else answer
+        return AgentTaskOutcome(answer, result.status, {"worktree": summary, **extra}) if _structured else answer
 
     async def _make_teammate_child(
         self,
@@ -4802,6 +4819,14 @@ class ReActAgent:
         child.session.parent_run_id = self.logger.run_id
         child.session.parent_agent_id = self.session.agent_id
         child.permissions.is_subagent = True
+        child.permissions.parent_policy = self.permissions
+        child.permissions.parent_task_id = getattr(self.session.task_run, "id", None)
+        child.permissions.allow_unsandboxed_unattended = False
+        parent_task = self.session.task_run
+        if parent_task is not None:
+            child.permissions.delegated_paths = parent_task.contract.allowed_paths
+            if preset == "full" and parent_task.checks_locked:
+                child.permissions.delegated_checks = parent_task.contract.checks
         child.permissions.parent_mode = PermissionMode(self.config.permission)
         child.permissions.parent_agent_id = self.session.agent_id
         child.permissions.tool_source = ToolCallSource.TEAM
@@ -4809,6 +4834,10 @@ class ReActAgent:
             self.permissions, frozenset(tool.name for tool in child.registry.list())
         )
         prompt = self._teammate_prompt(team, name, role, focus_task, assigned_tasks)
+        if child.permissions.delegated_checks:
+            prompt += "\nAvailable parent checks (register relevant checks in update_task_plan): " + json.dumps(
+                [{"id": c.id, "argv": c.argv} for c in child.permissions.delegated_checks]
+            )
         return child, prompt
 
     async def _spawn_teammate(
@@ -4922,11 +4951,15 @@ class ReActAgent:
             {**detail, "ok": True, "duration_s": round(time.monotonic() - started, 3)},
             [],
         )
+        requests = list(getattr(getattr(child, "permissions", None), "blocked_requests", {}).values())
+        extra = {"permission_requests": requests} if requests else {}
+        if requests:
+            result.answer += "\nBlocked child requests: " + json.dumps(requests)
         if isolated is None:
-            return AgentTaskOutcome(result.answer, result.status) if _structured else result.answer
+            return AgentTaskOutcome(result.answer, result.status, extra) if _structured else result.answer
         summary = await self._finalize_agent_worktree(isolated)
         answer = result.answer + "\n\nWorktree summary:\n" + json.dumps(summary, ensure_ascii=False, indent=2)
-        return AgentTaskOutcome(answer, result.status, {"worktree": summary}) if _structured else answer
+        return AgentTaskOutcome(answer, result.status, {"worktree": summary, **extra}) if _structured else answer
 
     async def _resident_teammate_loop(self, child: "ReActAgent", team_id: str, name: str,
                                       first_result: AgentRunResult) -> AgentRunResult:

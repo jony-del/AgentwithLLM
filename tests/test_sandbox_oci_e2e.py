@@ -290,3 +290,48 @@ async def test_isolated_test_runner(sandbox: SandboxManager, tmp_path: Path) -> 
         assert not (tmp_path / "guest-only").exists()
     finally:
         sandbox.config.isolated_checks = old
+
+
+async def test_development_two_revisions(sandbox: SandboxManager, tmp_path: Path) -> None:
+    from agent_core.models import LLMResult, ToolCall
+    from agent_core.providers.fake import FakeProvider
+    from agent_core.react import ReActAgent, ReActConfig
+    from agent_core.task_runtime import TaskContract, VerificationCheck
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "value.py").write_text("value = 0")
+    (repo / "check.py").write_text("from value import value; assert value == 2")
+    check = VerificationCheck("offline", ("python", "check.py"))
+    steps = []
+    for old in (0, 1):
+        steps.extend([
+            ToolCall("edit_file", {"path": "value.py", "old_string": f"value = {old}",
+                                   "new_string": f"value = {old + 1}"}),
+            ToolCall("run_verification", {"check_id": check.id, "argv": list(check.argv)}),
+        ])
+
+    class Scripted(FakeProvider):
+        def _compute(self, messages):
+            if steps:
+                return LLMResult("", tool_calls=[steps.pop(0)])
+            return LLMResult("done", stop_reason="end")
+
+    old_mode = sandbox.config.isolated_checks
+    sandbox.config.isolated_checks = True
+    agent = ReActAgent(Scripted(), ReActConfig(
+        provider="fake", permission="acceptedits", sandbox=sandbox.config,
+        run_dir=str(tmp_path / "runs"), session_dir="", project_instructions=False,
+        git_context=False, max_steps=7,
+    ), sandbox=sandbox, workspace=repo)
+    try:
+        result = await agent.run("fix value", task_contract=TaskContract(
+            "fix value", checks=(check,), allowed_paths=("value.py",)))
+        evidence = agent.session.task_run.evidence
+        assert [e.exit_code for e in evidence] == [1, 0], result.messages[-6:]
+        assert evidence[0].revision != evidence[1].revision
+        assert result.status == "completed", result.answer
+    finally:
+        await agent.runtime.close()
+        agent.logger.close()
+        sandbox.config.isolated_checks = old_mode

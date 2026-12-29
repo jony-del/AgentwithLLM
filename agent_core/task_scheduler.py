@@ -12,6 +12,7 @@ replacement for the turn loop.
 from __future__ import annotations
 
 import asyncio
+import inspect
 from dataclasses import replace
 from typing import Any, Awaitable, Callable
 
@@ -76,7 +77,7 @@ def _step_prompt(task: TaskRun, step: PlanStep) -> str:
         f"Step {step.id}: {step.description}\n"
         f"Files this step may touch (do not modify anything else):\n{paths}\n"
         "Implement the step completely. Other steps are handled separately; "
-        "do not run the whole-task verification suite."
+        "register and run relevant delegated checks before reporting success."
     )
 
 
@@ -84,7 +85,7 @@ async def run_wave(
     task: TaskRun,
     *,
     spawn: Callable[..., Awaitable[Any]],
-    apply_bundle: Callable[[str], tuple[bool, list[str]]],
+    apply_bundle: Callable[[str], tuple[bool, list[str]] | Awaitable[tuple[bool, list[str]]]],
     max_parallel: int,
     checkpoint: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
@@ -116,6 +117,10 @@ async def run_wave(
             set_step_status(task, {step.id: "blocked"})
             continue
         _driven_step, outcome = item
+        if getattr(outcome, "status", None) != "completed":
+            report["blocked"].append({"id": step.id, "reason": "subagent_incomplete"})
+            set_step_status(task, {step.id: "blocked"})
+            continue
         structured = getattr(outcome, "metadata", None)
         summary = structured.get("worktree") if isinstance(structured, dict) else None
         bundle_id = (summary or {}).get("bundle_id")
@@ -132,8 +137,11 @@ async def run_wave(
             except Exception:  # noqa: BLE001 - hash-checked merge is the real guard
                 pass
         for step, bundle_id in merge_inputs:
-            ok, conflicts = apply_bundle(bundle_id)
+            pending = apply_bundle(bundle_id)
+            ok, conflicts = await pending if inspect.isawaitable(pending) else pending
             if ok:
+                task.evidence.clear()
+                task.mutation_seen = True
                 report["completed"].append(step.id)
                 report["merges"].append({"step": step.id, "bundle_id": bundle_id})
                 set_step_status(task, {step.id: "completed"})
@@ -149,7 +157,7 @@ async def execute_plan(
     task: TaskRun,
     *,
     spawn: Callable[..., Awaitable[Any]],
-    apply_bundle: Callable[[str], tuple[bool, list[str]]],
+    apply_bundle: Callable[[str], tuple[bool, list[str]] | Awaitable[tuple[bool, list[str]]]],
     max_parallel: int = 3,
     max_waves: int = MAX_WAVES,
     checkpoint: Callable[[], Awaitable[None]] | None = None,

@@ -99,7 +99,8 @@ class ExecutePlanTool(SessionAwareMixin, Tool):
             ready_steps,
             select_parallel_batch,
         )
-        from agent_core.tools.change_bundles import apply_change_bundle
+        from agent_core.models import ToolCall
+        from agent_core.tools.base import current_execution_scope
 
         task = self.session.task_run
         if task is None:
@@ -139,11 +140,17 @@ class ExecutePlanTool(SessionAwareMixin, Tool):
         if bundle_store is None:
             return ToolResult(self.name, "Change bundle store unavailable", ok=False,
                               metadata={"error_type": "Unavailable"})
-        workspace = self.session.workspace
+        executor = self.session.scheduler_executor
+        if executor is None:
+            return ToolResult(self.name, "Authorized merge executor unavailable", ok=False,
+                              metadata={"error_type": "Unavailable"})
 
-        def apply_bundle(bundle_id: str) -> tuple[bool, list[str]]:
-            bundle = bundle_store.load(bundle_id)
-            return apply_change_bundle(workspace, bundle, strategy="three_way")
+        async def apply_bundle(bundle_id: str) -> tuple[bool, list[str]]:
+            result, = await executor.execute_many(
+                [ToolCall("merge_change_bundle", {"bundle_id": bundle_id, "strategy": "three_way"})],
+                execution_scope=current_execution_scope(),
+            )
+            return result.ok, list(result.metadata.get("conflicts", []))
 
         async def checkpoint() -> None:
             checkpoint_store = self.session.checkpoint_store

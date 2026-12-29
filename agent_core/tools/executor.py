@@ -649,6 +649,13 @@ class ToolExecutor:
             await self.logger.write("permission", payload)
         if not decision.allowed:
             category = ("ApprovalRequired" if decision.ask_collapsed else "PermissionDenied")
+            if self.permissions.is_subagent and decision.ask_collapsed:
+                from agent_core.permission_rules import exact_scope
+
+                requests = self.permissions.blocked_requests
+                if len(requests) < 16:
+                    key = exact_scope({"name": tool.name, "arguments": rewritten_call.arguments})
+                    requests[key] = {"tool": tool.name, "scope": key, "status": "ApprovalRequired"}
             result = ToolResult(tool.name, f"Tool denied: {decision.reason}", ok=False,
                                 metadata={"error_type": category, "source": permission_result.decision_source.value})
             if provisional:

@@ -122,3 +122,18 @@ async def test_missing_bundle_blocks_conservatively() -> None:
     report = await execute_plan(task, spawn=spawn, apply_bundle=lambda bid: (True, []))
     assert report["blocked"] == ["a"]
     assert report["waves"][0]["blocked"][0]["reason"] == "no_changes_produced"
+
+
+async def test_incomplete_child_cannot_merge_even_with_bundle():
+    task = _task([PlanStep("a", "base")])
+
+    async def spawn(*args):
+        outcome = _outcome("a")
+        outcome.status = "unverified"
+        return outcome
+
+    async def forbidden(bundle_id):
+        raise AssertionError("unverified merge")
+
+    report = await execute_plan(task, spawn=spawn, apply_bundle=forbidden, max_parallel=1)
+    assert report["waves"][0]["blocked"][0]["reason"] == "subagent_incomplete"

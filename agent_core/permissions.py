@@ -146,6 +146,11 @@ class PermissionPolicy:
         self._managed_policy_listener = managed_policy_listener
         self.plan_state = plan_state
         self.task_provider: Callable[[], Any] = lambda: None
+        self.parent_policy: PermissionPolicy | None = None
+        self.parent_task_id: str | None = None
+        self.blocked_requests: dict[str, dict[str, str]] = {}
+        self.delegated_checks: tuple[Any, ...] = ()
+        self.delegated_paths: tuple[str, ...] = ()
         if allow_unsandboxed_unattended is None:
             opt_out = os.getenv("AGENT_SANDBOX_ALLOW_UNATTENDED", "")
             allow_unsandboxed_unattended = opt_out.strip().casefold() in {
@@ -243,7 +248,11 @@ class PermissionPolicy:
                 and self.mode in {PermissionMode.ACCEPTEDITS, PermissionMode.AUTO}):
             task = self.task_provider()
             if tool.name == "run_tests" or (
-                tool.name == "run_verification" and task and task.checks_locked
+                tool.name == "run_verification" and task
+                and (task.checks_locked or any(
+                    c.id == arguments.get("check_id") and c.argv == tuple(arguments.get("argv", ()))
+                    for c in self.delegated_checks
+                ))
                 and any(c.id == arguments.get("check_id") and c.argv == tuple(arguments.get("argv", ()))
                         for c in task.contract.checks)
             ):
@@ -318,6 +327,11 @@ class PermissionPolicy:
         if schema_result is not None:
             return schema_result
 
+        if self.parent_policy is not None and (
+            self.parent_policy.mode != self.parent_mode or
+            (self.parent_task_id and getattr(self.parent_policy.task_provider(), "id", None) != self.parent_task_id)
+        ):
+            return PermissionResult.deny("delegation expired after parent mode change")
         if tool.name == "enter_plan" and not self.interactive and self.mode is not PermissionMode.PLAN:
             return PermissionResult.deny("entering plan mode requires an interactive exit approval channel")
         task = self.task_provider()
@@ -515,6 +529,8 @@ class PermissionPolicy:
         if task and tool.name == "run_verification":
             contract = (task.id, task.contract.allowed_paths, task.contract.checks, task.checks_locked)
         return (tool.name, exact_scope(arguments), workspace, targets, contract,
+                self.parent_policy.mode if self.parent_policy else None,
+                getattr(self.parent_policy.task_provider(), "id", None) if self.parent_policy else None,
                 id(getattr(tool, "sandbox", None)) if tool.name in {"run_tests", "run_verification"} else None, self.mode, self.managed_policy,
                 tuple(self.rules.deny), tuple(self.rules.ask), admin_rules, id(self.sandbox),
                 self._sandbox_state(tool.name, arguments), repr(getattr(self.sandbox, "config", None)))
@@ -734,7 +750,7 @@ class PermissionPolicy:
         self, parent: "PermissionPolicy", allowed_tools: frozenset[str]
     ) -> None:
         """Copy only parent grants that remain inside an already-narrowed child registry."""
-        if self.managed_policy.allow_managed_rules_only:
+        if self.managed_policy.allow_managed_rules_only or parent.workspace != self.workspace:
             return
         self._session_allow.update(parent._session_allow & allowed_tools)
         if allowed_tools & _SHELL_COMMAND_TOOLS.keys():
@@ -759,7 +775,7 @@ class PermissionPolicy:
             if not parsed.allow:
                 raise ValueError(f"invalid permission rule: {update.rule!r}")
             if update.destination is not PermissionDestination.SESSION:
-                if self.managed_policy.disable_persistent_grants:
+                if self.is_subagent or self.managed_policy.disable_persistent_grants:
                     raise ValueError("managed policy disables persistent permission grants")
         persistent = [item for item in updates if item.destination is not PermissionDestination.SESSION]
         if persistent:
@@ -806,7 +822,7 @@ class PermissionPolicy:
                     original = tool_call.arguments.get("requested_permissions", [])
                     if (tool.name != "exit_plan" or set(updated) != {"requested_permissions"}
                             or not isinstance(selected, list) or not isinstance(original, list)
-                            or len(selected) > len(original) or any(item not in original for item in selected)
+                            or len(selected) > len(original) or any(selected.count(item) > original.count(item) for item in selected)
                             or choice.updates):
                         return PermissionDecision(False, reason="approval changed the requested action")
                     tool_call.arguments = updated
