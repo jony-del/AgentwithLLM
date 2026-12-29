@@ -202,6 +202,14 @@ class SandboxManager:
             and self._state is SandboxPreparationState.PREPARED
         )
 
+    @property
+    def isolated_checks_ready(self) -> bool:
+        fs = self.config.filesystem
+        return (self.config.isolated_checks and self.is_enabled()
+                and self.backend_name == "container" and self.guest_manifest is not None
+                and not (fs.allow_write or fs.allow_read or fs.deny_read or fs.deny_write)
+                and not self.config.excluded_commands)
+
     def should_sandbox(self, command: str | None) -> bool:
         """Whether *this* command should be wrapped: enabled and not excluded."""
         if not self.is_enabled():

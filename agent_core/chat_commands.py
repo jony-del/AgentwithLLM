@@ -444,6 +444,7 @@ async def _cmd_sandbox(
         print(f"  capabilities {', '.join(sorted(agent.sandbox.capabilities)) or '(none)'}")
         print(f"  failure      {agent.sandbox.unavailable_reason() or '(none)'}")
         print(f"  auto-allow  {config.auto_allow_command_if_sandboxed}")
+        print(f"  isolated checks requested={config.isolated_checks} ready={agent.sandbox.isolated_checks_ready}")
         print("Change with: /sandbox <auto-allow|regular>; use --no-sandbox at startup to disable")
         return ChatTurn()
     if getattr(agent, "_sandbox_cli_locked", False):

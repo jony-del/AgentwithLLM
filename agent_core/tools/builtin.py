@@ -439,43 +439,46 @@ class RunTestsTool(WorkspacePathMixin, SessionAwareMixin, SandboxAwareMixin, Too
         # Sandbox the (argv) test invocation when active; no command string to exclude on.
         from agent_core.sandbox import SandboxInvocation
 
-        invocation = SandboxInvocation.create(
-            cmd,
-            guest_argv=guest_cmd,
-            required_guest_capabilities=("python",),
-            scope=ExecutionScope.for_workspace(self.workspace, network="deny"),
-        )
-        try:
-            spec, shell = self.sandbox.wrap_invocation(invocation)
-        except RuntimeError as exc:
-            return ToolResult(
-                self.name, str(exc), ok=False,
-                metadata={"error_type": getattr(exc, "error_type", "SandboxUnavailable")},
-            )
-        if shell or not isinstance(spec, (list, tuple)):
-            return ToolResult(self.name, "test runner requires explicit argv", ok=False)
-        from agent_core.process_supervisor import ProcessSupervisor
-        from tempfile import TemporaryDirectory
+        from agent_core.isolated_checks import check_workspace
 
-        async def execute(supervisor: ProcessSupervisor) -> ToolResult:
-            output = await supervisor.run_argv([str(item) for item in spec], self.workspace, timeout=timeout)
-            content = str(output.pop("output"))
-            return ToolResult(
-                self.name, f"[exit {output['exit_code']}; state {output['state']}]\n{content}",
-                ok=output["state"] == "completed", metadata={**output, "returncode": output["exit_code"]},
+        async with check_workspace(self.session, self.sandbox) as workspace:
+            invocation = SandboxInvocation.create(
+                cmd,
+                guest_argv=guest_cmd,
+                required_guest_capabilities=("python",),
+                scope=ExecutionScope.for_workspace(workspace, network="deny"),
             )
-
-        supervisor = self.session.process_supervisor
-        if isinstance(supervisor, ProcessSupervisor):
-            return await execute(supervisor)
-        # Standalone tool embedding remains supported, with owned cleanup.
-        with TemporaryDirectory(prefix="polaris-test-runner-") as root:
-            from agent_core.tool_config import ShellToolConfig
-            owned = ProcessSupervisor(ShellToolConfig(), root)
             try:
-                return await execute(owned)
-            finally:
-                await owned.shutdown()
+                spec, shell = self.sandbox.wrap_invocation(invocation)
+            except RuntimeError as exc:
+                return ToolResult(
+                    self.name, str(exc), ok=False,
+                    metadata={"error_type": getattr(exc, "error_type", "SandboxUnavailable")},
+                )
+            if shell or not isinstance(spec, (list, tuple)):
+                return ToolResult(self.name, "test runner requires explicit argv", ok=False)
+            from agent_core.process_supervisor import ProcessSupervisor
+            from tempfile import TemporaryDirectory
+
+            async def execute(supervisor: ProcessSupervisor) -> ToolResult:
+                output = await supervisor.run_argv([str(item) for item in spec], workspace, timeout=timeout)
+                content = str(output.pop("output"))
+                return ToolResult(
+                    self.name, f"[exit {output['exit_code']}; state {output['state']}]\n{content}",
+                    ok=output["state"] == "completed", metadata={**output, "returncode": output["exit_code"]},
+                )
+
+            supervisor = self.session.process_supervisor
+            if isinstance(supervisor, ProcessSupervisor):
+                return await execute(supervisor)
+            # Standalone tool embedding remains supported, with owned cleanup.
+            with TemporaryDirectory(prefix="polaris-test-runner-") as root:
+                from agent_core.tool_config import ShellToolConfig
+                owned = ProcessSupervisor(ShellToolConfig(), root)
+                try:
+                    return await execute(owned)
+                finally:
+                    await owned.shutdown()
 
 
 def _shell_invocation(command: str):

@@ -781,7 +781,7 @@ class PermissionPolicy:
         command: str | None
         if command_arg is not None:
             command = str(arguments.get(command_arg, ""))
-        elif name == "run_tests":
+        elif name in {"run_tests", "run_verification", "verifier_probe", "workflow_run"}:
             command = None
         else:
             return SandboxState(
@@ -796,7 +796,10 @@ class PermissionPolicy:
             backend=str(getattr(self.sandbox, "backend_name", "unknown")),
             will_sandbox=will_sandbox,
             excluded=enabled and not will_sandbox,
-            auto_allow_enabled=bool(self.sandbox.config.auto_allow_command_if_sandboxed),
+            auto_allow_enabled=(name in {*_SHELL_COMMAND_TOOLS, "run_tests"}
+                                and bool(self.sandbox.config.auto_allow_command_if_sandboxed)),
+            isolated_checks=(name in {"run_tests", "run_verification"}
+                             and getattr(self.sandbox, "isolated_checks_ready", False) is True),
         )
 
     def _sandbox_auto_allows(self, name: str, arguments: dict[str, Any]) -> bool:

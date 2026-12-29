@@ -211,6 +211,7 @@ class SandboxConfig:
     # not a substitute for confirmation — container escapes and writable mounts are
     # real. A dev/lax profile may opt back in explicitly.
     auto_allow_command_if_sandboxed: bool = False
+    isolated_checks: bool = False
     # Legacy parsed key. Per-command bypass is rejected while enabled; only the CLI's
     # whole-session --no-sandbox path exits isolation.
     allow_unsandboxed_commands: bool = False
@@ -241,6 +242,8 @@ class SandboxConfig:
             config.backend = _normalize_backend(data["backend"])
         if "fail_if_unavailable" in data:
             config.fail_if_unavailable = _as_bool(data["fail_if_unavailable"])
+        if "isolated_checks" in data:
+            config.isolated_checks = _as_bool(data["isolated_checks"])
         if "auto_allow_command_if_sandboxed" in data:
             config.auto_allow_command_if_sandboxed = _as_bool(data["auto_allow_command_if_sandboxed"])
         if "allow_unsandboxed_commands" in data:

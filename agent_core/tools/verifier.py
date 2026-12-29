@@ -105,8 +105,7 @@ class VerifierProbeTool(RunVerificationTool):
         if capability in {"python", "bash", "git", "node", "pwsh", "rg"}:
             guest[0] = "@" + capability
             required = (capability,)
-        scope = ExecutionScope.for_workspace(self.copy, read_only_roots=(self.session.workspace,),
-                                            private_temp=self.copy.parent, network="deny")
+        scope = ExecutionScope.for_workspace(self.copy, network="deny")
         invocation = SandboxInvocation.create(host, guest_argv=guest,
                     required_guest_capabilities=required, scope=scope)
         command, shell = self.sandbox.wrap_invocation(invocation)

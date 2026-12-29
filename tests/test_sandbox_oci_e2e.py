@@ -266,3 +266,27 @@ def test_stopped_runtime_fails_closed_without_host_execution() -> None:
         assert not canary.exists()
     finally:
         canary.unlink(missing_ok=True)
+
+
+async def test_isolated_test_runner(sandbox: SandboxManager, tmp_path: Path) -> None:
+    from agent_core.tools.builtin import RunTestsTool
+
+    (tmp_path / ".env").write_text("fake")
+    (tmp_path / "agent.local.toml").write_text("fake")
+    (tmp_path / "test_private.py").write_text(
+        "from pathlib import Path\n"
+        "def test_private():\n"
+        "    assert not Path('.env').exists()\n"
+        "    assert not Path('agent.local.toml').exists()\n"
+        "    Path('guest-only').touch()\n"
+    )
+    tool = RunTestsTool(tmp_path)
+    tool.bind_sandbox(sandbox)
+    old = sandbox.config.isolated_checks
+    sandbox.config.isolated_checks = True
+    try:
+        result = await tool.run({"target": "test_private.py"})
+        assert result.ok and "1 passed" in result.content, result.content
+        assert not (tmp_path / "guest-only").exists()
+    finally:
+        sandbox.config.isolated_checks = old

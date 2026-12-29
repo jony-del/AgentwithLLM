@@ -144,6 +144,7 @@ class SandboxState:
     will_sandbox: bool = False
     excluded: bool = False
     auto_allow_enabled: bool = False
+    isolated_checks: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -80,7 +80,8 @@ async def test_real_functional_and_boundary_probes_in_copy(tmp_path):
         assert verify_completion(agent.session.task_run, current).status == "completed"
         for invocation in agent.sandbox.invocations:
             assert invocation.scope.workspace != agent.session.workspace
-            assert agent.session.workspace in invocation.scope.read_only_roots
+            assert agent.session.workspace not in invocation.scope.read_only_roots
+            assert invocation.scope.private_temp is None
             assert invocation.scope.network == "deny"
             assert not invocation.scope.workspace.exists()  # cleaned copy
         assert capture_revision(agent.session.workspace).digest == current.digest

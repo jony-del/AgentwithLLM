@@ -216,12 +216,15 @@ class RunVerificationTool(SessionAwareMixin, SandboxAwareMixin, Tool):
         if capability in {"python", "bash", "git", "node", "pwsh", "rg"}:
             guest[0] = "@" + capability
             required = (capability,)
-        invocation = SandboxInvocation.create(host, guest_argv=guest, required_guest_capabilities=required,
-                                              scope=ExecutionScope.for_workspace(self.session.workspace, network="deny"))
-        spec, shell = self.sandbox.wrap_invocation(invocation)
-        if shell or not isinstance(spec, (list, tuple)):
-            return ToolResult(self.name, "verification requires explicit argv", ok=False)
-        output = await supervisor.run_argv(list(spec), self.session.workspace, timeout=int(arguments.get("timeout", 300)))
+        from agent_core.isolated_checks import check_workspace
+
+        async with check_workspace(self.session, self.sandbox, before) as workspace:
+            invocation = SandboxInvocation.create(host, guest_argv=guest, required_guest_capabilities=required,
+                                                  scope=ExecutionScope.for_workspace(workspace, network="deny"))
+            spec, shell = self.sandbox.wrap_invocation(invocation)
+            if shell or not isinstance(spec, (list, tuple)):
+                return ToolResult(self.name, "verification requires explicit argv", ok=False)
+            output = await supervisor.run_argv(list(spec), workspace, timeout=int(arguments.get("timeout", 300)))
         after = await self.session.capture_revision()
         state = str(output["state"]) if before.digest == after.digest else "revision_changed"
         code = output["exit_code"]
