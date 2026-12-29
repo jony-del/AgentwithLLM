@@ -1865,6 +1865,8 @@ class ReActAgent:
             if self._require_review and not contract.review_required:
                 contract = replace(contract, review_required=True)
             self.session.task_run = TaskRun(contract, baseline, checks_locked=self._requested_task_contract is not None)
+            if self._requested_task_contract is not None:
+                self.permissions.bind_caller_checks(self.session.task_run)
             self.session.task_run.execution_workspace = str(self.session.workspace.resolve())
             if contract.review_required:
                 from agent_core.tools.codeintel import path_allowed
@@ -4567,7 +4569,7 @@ class ReActAgent:
         parent_task = self.session.task_run
         if parent_task is not None:
             child.permissions.delegated_paths = parent_task.contract.allowed_paths
-            if preset == "full" and parent_task.checks_locked:
+            if preset == "full" and self.permissions.caller_checks_current(parent_task):
                 child.permissions.delegated_checks = parent_task.contract.checks
         child.permissions.parent_mode = PermissionMode(self.config.permission)
         child.permissions.parent_agent_id = self.session.agent_id
@@ -4830,7 +4832,7 @@ class ReActAgent:
         parent_task = self.session.task_run
         if parent_task is not None:
             child.permissions.delegated_paths = parent_task.contract.allowed_paths
-            if preset == "full" and parent_task.checks_locked:
+            if preset == "full" and self.permissions.caller_checks_current(parent_task):
                 child.permissions.delegated_checks = parent_task.contract.checks
         child.permissions.parent_mode = PermissionMode(self.config.permission)
         child.permissions.parent_agent_id = self.session.agent_id

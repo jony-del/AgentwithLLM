@@ -150,6 +150,7 @@ class PermissionPolicy:
         self.parent_task_id: str | None = None
         self.blocked_requests: dict[str, dict[str, str]] = {}
         self.delegated_checks: tuple[Any, ...] = ()
+        self._caller_scope: tuple[object, ...] | None = None
         self.delegated_paths: tuple[str, ...] = ()
         if allow_unsandboxed_unattended is None:
             opt_out = os.getenv("AGENT_SANDBOX_ALLOW_UNATTENDED", "")
@@ -249,7 +250,7 @@ class PermissionPolicy:
             task = self.task_provider()
             if tool.name == "run_tests" or (
                 tool.name == "run_verification" and task
-                and (task.checks_locked or any(
+                and (self.caller_checks_current(task) or any(
                     c.id == arguments.get("check_id") and c.argv == tuple(arguments.get("argv", ()))
                     for c in self.delegated_checks
                 ))
@@ -503,6 +504,13 @@ class PermissionPolicy:
                 artifact_path=getattr(self.plan_state, "artifact_path", None),
             ),
         )
+
+    def bind_caller_checks(self, task: Any) -> None:
+        """A restored checks_locked bit ensures immutability, not authorization."""
+        self._caller_scope = (task.id, self.workspace, task.contract.checks)
+
+    def caller_checks_current(self, task: Any) -> bool:
+        return bool(task.checks_locked and self._caller_scope == (task.id, self.workspace, task.contract.checks))
 
     def paths_allowed(self, paths: list[str]) -> bool:
         task = self.task_provider()

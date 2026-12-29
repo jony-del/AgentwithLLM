@@ -148,3 +148,16 @@ async def test_automatic_check_requires_real_tool_binding_and_respects_ask(tmp_p
         policy = PermissionPolicy("acceptedits", workspace=tmp_path, sandbox=sandbox,
                                   rules=RuleSet.from_lists(ask=[tool.name] if explicit else []))
         assert (await policy.evaluate(tool, ToolCall(tool.name, {}))).behavior is expected
+
+
+def test_saved_check_lock_is_not_execution_authority(tmp_path):
+    from agent_core.task_runtime import TaskContract, TaskRun, VerificationCheck, capture_revision
+    check = VerificationCheck("unit", ("python", "-m", "pytest"))
+    task = TaskRun(TaskContract("verify", checks=(check,)), capture_revision(tmp_path), checks_locked=True)
+    policy = PermissionPolicy(workspace=tmp_path)
+    assert not policy.caller_checks_current(task)
+    policy.bind_caller_checks(task)
+    assert policy.caller_checks_current(task)
+    assert not PermissionPolicy(workspace=tmp_path).caller_checks_current(task)
+    policy.workspace = tmp_path / "elsewhere"
+    assert not policy.caller_checks_current(task)
