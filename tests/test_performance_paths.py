@@ -21,3 +21,25 @@ def test_cache_boundaries_do_not_change_tool_definitions():
     assert "cache_control" in body["tools"][0]
     assert "cache_control" not in tools[0]
     assert provider._build_body(messages, tools, ProviderConfig())["system"] == "fixed"
+
+
+def test_semantic_batch_deduplicates_without_reordering():
+    from agent_core.memory.semantic import SemanticDeduper
+
+    class Backend:
+        def embed(self, texts):
+            assert texts == ["a", "b"]
+            return [[1], [2]]
+
+    assert SemanticDeduper(Backend(), threshold=1, confirm=1).embed_all(["a", "b", "a"]) == [[1], [2], [1]]
+
+
+def test_cached_toml_isolated_from_mutation_and_same_size_edit(tmp_path):
+    from agent_core.config import _read_toml
+
+    path = tmp_path / "settings.toml"
+    path.write_text("[a]\nn=1")
+    _read_toml(path)["a"]["n"] = 3
+    assert _read_toml(path)["a"]["n"] == 1
+    path.write_text("[a]\nn=2")
+    assert _read_toml(path)["a"]["n"] == 2

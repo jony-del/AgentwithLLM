@@ -72,10 +72,12 @@ class SemanticDeduper:
         if not texts:
             return []
         try:
-            vectors = self.backend.embed([str(text) for text in texts])
+            keys = [str(text) for text in texts]
+            unique = list(dict.fromkeys(keys))
+            vectors = dict(zip(unique, self.backend.embed(unique), strict=True))
         except Exception:  # noqa: BLE001 - dedup must never break extraction/dreaming
             return None
-        return list(vectors)
+        return [vectors[key] for key in keys]
 
     def is_duplicate(
         self,

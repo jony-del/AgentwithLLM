@@ -441,7 +441,12 @@ class ProcessSupervisor:
                 if len(chunk) > remaining:
                     task.truncated = True
             try:
-                os.fsync(log.fileno())
+                flush = asyncio.create_task(asyncio.to_thread(os.fsync, log.fileno()))
+                try:
+                    await asyncio.shield(flush)
+                except asyncio.CancelledError:
+                    await asyncio.gather(flush, return_exceptions=True)
+                    raise
             except OSError:
                 pass
 

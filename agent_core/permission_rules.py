@@ -30,6 +30,7 @@ Pure functions only; nothing here is async.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -382,6 +383,7 @@ def _glob_match(pattern: str, text: str) -> bool:
     return regex.match(text) is not None
 
 
+@lru_cache(maxsize=512)
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
     out: list[str] = ["^"]
     i = 0

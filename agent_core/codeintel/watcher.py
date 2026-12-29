@@ -127,6 +127,7 @@ async def maintain(service: Any) -> None:
     last_reconcile, last_audit = 0.0, 0.0
     quota_blocked_until = 0.0
     while not service._closed:
+        delay = 1.0
         try:
             await publish_batch(service, changed)
             now = time.monotonic()
@@ -146,8 +147,11 @@ async def maintain(service: Any) -> None:
                     if status.get("stop_reason") == "index_disk_quota":
                         quota_blocked_until = now + max(300.0, service.config.reconcile_seconds * 10)
                         service.watch_state = "degraded:index_disk_quota; index writes paused, queries unaffected"
-                    elif quota_blocked_until:
+                    else:
                         quota_blocked_until = 0.0
+                        if (status.get("maintenance", {}).get("processed_files", 0) > 0
+                                and await service.has_pending_work()):
+                            delay = 0.05
             if (reconcile and service._observer is not None and handler is not None
                     and not getattr(service.config, "watch_recursive", True)
                     and len(watched) < service.config.watch_max_dirs):
@@ -165,4 +169,4 @@ async def maintain(service: Any) -> None:
             rescan.set()
             service.watch_state = f"degraded:{type(exc).__name__}; reconciliation pending"
             logger.warning("code index maintenance failed: %s", exc)
-        await asyncio.sleep(1)
+        await asyncio.sleep(delay)

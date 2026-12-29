@@ -195,7 +195,7 @@ class ApplyPatchTool(WorkspacePathMixin, Tool):
         try:
             patch_set = parse_unified_diff(str(arguments.get("patch", "")))
         except PatchError:
-            return ConcurrencySpec((self.workspace_lock(".", "write", subtree=True),))
+            return ConcurrencySpec((self.workspace_lock(".", "write", subtree=True, materialize=False),))
         locks = tuple(self.workspace_lock(file.target, "write") for file in patch_set.files)
         return ConcurrencySpec(locks)
 

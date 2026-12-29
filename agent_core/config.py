@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 from dataclasses import fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -186,15 +187,22 @@ def write_user_settings(values: dict[str, Any]) -> Path:
     return path
 
 
+@lru_cache(maxsize=8)
+def _parse_toml(raw: bytes) -> dict[str, Any]:
+    import tomllib
+    return tomllib.loads(raw.decode("utf-8"))
+
+
 def _read_toml(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
+    import copy
+
     try:
-        import tomllib
-    except ModuleNotFoundError:
+        raw = path.read_bytes()
+    except FileNotFoundError:
         return {}
-    with path.open("rb") as file:
-        return tomllib.load(file)
+    if len(raw) > 256 * 1024:
+        return _parse_toml.__wrapped__(raw)
+    return copy.deepcopy(_parse_toml(raw))
 
 
 def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
