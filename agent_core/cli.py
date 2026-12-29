@@ -157,9 +157,11 @@ def _sandbox_config(args: argparse.Namespace):
     config = resolve_sandbox_config(_config_file(args))
     cli_sandbox = getattr(args, "sandbox", None)
     if cli_sandbox is not None:
+        config.sources["enabled"] = "CLI"
         config.enabled = bool(cli_sandbox)
     cli_backend = getattr(args, "sandbox_backend", None)
     if cli_backend is not None:
+        config.sources["backend"] = "CLI"
         config.backend = cli_backend
     return config
 

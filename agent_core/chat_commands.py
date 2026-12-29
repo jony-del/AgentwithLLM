@@ -445,6 +445,10 @@ async def _cmd_sandbox(
         print(f"  failure      {agent.sandbox.unavailable_reason() or '(none)'}")
         print(f"  auto-allow  {config.auto_allow_command_if_sandboxed}")
         print(f"  isolated checks requested={config.isolated_checks} ready={agent.sandbox.isolated_checks_ready}")
+        for key in ("enabled", "backend", "isolated_checks", "auto_allow_command_if_sandboxed"):
+            print(f"  {key}={getattr(config, key)} ({config.sources.get(key, 'default/runtime')})")
+        if config.isolated_checks and not agent.sandbox.isolated_checks_ready:
+            print("  Offline checks blocked. A prepared container without extra filesystem rules is required.")
         print("Change with: /sandbox <auto-allow|regular>; use --no-sandbox at startup to disable")
         return ChatTurn()
     if getattr(agent, "_sandbox_cli_locked", False):

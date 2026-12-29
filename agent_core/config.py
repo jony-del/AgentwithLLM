@@ -207,7 +207,7 @@ def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]
     return merged
 
 
-def load_agent_toml(path: str | Path = "agent.toml") -> dict[str, Any]:
+def load_agent_toml(path: str | Path = "agent.toml", *, sandbox_sources: dict[str, str] | None = None) -> dict[str, Any]:
     config_path = Path(path)
     try:
         user = _read_toml(user_settings_path())
@@ -224,6 +224,13 @@ def load_agent_toml(path: str | Path = "agent.toml") -> dict[str, Any]:
                 k: limits[k] for k in ("ask", "deny") if k in limits
             }}, raw)
     local = _local_overlay(config_path)
+    if sandbox_sources is not None:
+        for label, layer in (("user", user), (config_path.name, raw), ("agent.local.toml", local)):
+            table = layer.get("sandbox")
+            if isinstance(table, dict):
+                for key in ("enabled", "backend", "isolated_checks", "auto_allow_command_if_sandboxed"):
+                    if key in table:
+                        sandbox_sources[key] = label
     return _merge_restrictions(_merge_restrictions(user, raw), local)
 
 
@@ -274,7 +281,12 @@ def _apply_repo_trust(config_path: Path, raw: dict[str, Any]) -> dict[str, Any]:
     project = config_path.absolute() if config_path.name == "agent.local.toml" else config_path.resolve().parent
     # Cache the full input, not only the time stamp or the widening subset.
     import hashlib
-    key = (str(project), hashlib.sha256(repr(raw).encode()).hexdigest(), str(trust.trust_store_path()))
+    store = trust.trust_store_path()
+    try:
+        store_version = hashlib.sha256(store.read_bytes()).hexdigest()
+    except OSError:
+        store_version = "unavailable"
+    key = (str(project), hashlib.sha256(repr(raw).encode()).hexdigest(), f"{store}:{store_version}")
     cached = _TRUST_CACHE.get(key)
     if cached is not None:
         return copy.deepcopy(cached)
@@ -779,17 +791,21 @@ def resolve_sandbox_config(config_file: str | Path = "agent.toml") -> "SandboxCo
     from agent_core.sandbox import SandboxConfig
     from agent_core.sandbox.config import _normalize_backend
 
-    table = load_agent_toml(config_file).get("sandbox")
+    sources: dict[str, str] = {}
+    table = load_agent_toml(config_file, sandbox_sources=sources).get("sandbox")
     config = SandboxConfig.from_dict(table if isinstance(table, dict) else None)
 
+    config.sources = sources
     env = os.getenv("AGENT_SANDBOX")
     if env is not None:
+        sources["enabled"] = "AGENT_SANDBOX"
         config.enabled = env.strip().lower() in {"1", "true", "yes", "on"}
     env_fail = os.getenv("AGENT_SANDBOX_FAIL_IF_UNAVAILABLE")
     if env_fail is not None:
         config.fail_if_unavailable = env_fail.strip().lower() in {"1", "true", "yes", "on"}
     env_backend = os.getenv("AGENT_SANDBOX_BACKEND")
     if env_backend is not None:
+        sources["backend"] = "AGENT_SANDBOX_BACKEND"
         config.backend = _normalize_backend(env_backend)
     return config
 

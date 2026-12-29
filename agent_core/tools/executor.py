@@ -70,6 +70,7 @@ class _PreparedCall:
         provisional: bool = False,
         authorization_deferred: bool = False,
         binding: tuple[object, ...] = (),
+        audit: dict[str, object] | None = None,
     ) -> None:
         self.index = index
         self.tool_call = tool_call
@@ -80,6 +81,7 @@ class _PreparedCall:
         self.provisional = provisional
         self.authorization_deferred = authorization_deferred
         self.binding = binding
+        self.audit = audit
         self.start_observed = not provisional
 
 
@@ -709,6 +711,8 @@ class ToolExecutor:
             policy,
             decision.reason,
             provisional=provisional, binding=binding,
+            audit=(build_permission_audit_event(tool.name, rewritten_call.arguments, permission_context,
+                                                permission_result) if provisional and self.logger else None),
         )
 
     async def _observe_provisional_start(self, prepared: _PreparedCall) -> None:
@@ -741,6 +745,7 @@ class ToolExecutor:
             await self.logger.write(
                 "permission",
                 {
+                    **(prepared.audit or {}),
                     "tool": prepared.tool.name,
                     "decision": {"allowed": True, "reason": prepared.reason},
                     "deferred_observation": True,

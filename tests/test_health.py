@@ -206,6 +206,9 @@ def test_health_checks_project_image_without_mutating_or_starting(monkeypatch, t
 
 
 def test_cli_health_receives_resolved_local_image(monkeypatch, tmp_path, capsys):
+    import tomllib
+    from agent_core.trust import TrustStore, fingerprint, widening_subset
+
     image = "sha256:" + "b" * 64
     monkeypatch.chdir(tmp_path)
     (tmp_path / "agent.toml").write_text('[sandbox.container]\nruntime="docker"\n', encoding="utf-8")
@@ -220,5 +223,10 @@ def test_cli_health_receives_resolved_local_image(monkeypatch, tmp_path, capsys)
     monkeypatch.setattr("agent_core.health.collect_dependency_checks", collect)
     assert health_command(_health_args()) == 0
     capsys.readouterr()
-    assert seen[0].container.image == image and seen[0].container.runtime == "podman"
-    assert seen[0].container.auto_start_machine
+    assert seen[0].container.image != image
+    assert not seen[0].container.auto_start_machine
+    local = tmp_path / "agent.local.toml"
+    TrustStore().record(local, fingerprint(widening_subset(tomllib.loads(local.read_text("utf-8")))))
+    assert health_command(_health_args()) == 0
+    assert seen[1].container.image == image and seen[1].container.runtime == "podman"
+    assert seen[1].container.auto_start_machine

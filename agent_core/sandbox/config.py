@@ -212,6 +212,7 @@ class SandboxConfig:
     # real. A dev/lax profile may opt back in explicitly.
     auto_allow_command_if_sandboxed: bool = False
     isolated_checks: bool = False
+    sources: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
     # Legacy parsed key. Per-command bypass is rejected while enabled; only the CLI's
     # whole-session --no-sandbox path exits isolation.
     allow_unsandboxed_commands: bool = False
