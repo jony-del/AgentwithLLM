@@ -510,9 +510,11 @@ def test_background_configuration_and_bounded_notification_json(setup):
 @pytest.mark.parametrize("mode", ["explicit", "auto", "ctrl_b"])
 async def test_real_shell_background_modes_and_terminal_notifications(setup, dialect, mode):
     scope, manager, supervisor, _store = setup
-    resolver = resolve_bash_executable if dialect == "bash" else resolve_powershell_executable
+    import os
+
     try:
-        executable = resolver()
+        executable = (resolve_bash_executable(os.getenv("POLARIS_BASH_PATH"))
+                      if dialect == "bash" else resolve_powershell_executable())
     except ShellUnavailableError as exc:
         pytest.skip(str(exc))
     if dialect == "powershell":
