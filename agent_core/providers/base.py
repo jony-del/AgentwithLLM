@@ -66,6 +66,7 @@ class ProviderConfig:
     speed: str | None = None
     stream: bool = True
     timeout: float = 60.0
+    prompt_cache: bool = False
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "ProviderConfig":

@@ -235,6 +235,8 @@ DEFAULT_OTHER_CHARS_PER_TOKEN = float(ROUGH_BYTES_PER_TOKEN)
 
 def _cjk_char_count(text: str) -> int:
     """Count chars in the CJK ranges that tokenize near 1-2 chars/token."""
+    if text.isascii():
+        return 0
     return sum(
         1
         for ch in text

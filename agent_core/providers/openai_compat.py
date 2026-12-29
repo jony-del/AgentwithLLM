@@ -458,7 +458,8 @@ class OpenAICompatProvider(LLMProvider):
     async def _get_client(self):
         loop = asyncio.get_running_loop()
         if self._client is None or self._client_loop is not loop:
-            self._client = httpx.AsyncClient(timeout=None, transport=self._transport)
+            from agent_core.providers.http_policy import http_client
+            self._client = http_client(self._transport)
             self._client_loop = loop
             # asyncio synchronization primitives are loop-scoped once contended.
             # A provider reused from a new loop needs a fresh capability probe lock.
@@ -527,8 +528,11 @@ class OpenAICompatProvider(LLMProvider):
         if not value:
             return None
         value = value.strip()
-        if value.isdigit():
-            return float(value)
+        from agent_core.providers.http_policy import retry_seconds
+
+        seconds = retry_seconds(value)
+        if seconds is not None:
+            return seconds
         return None
 
     def _announce_retry(self, attempt: int, delay: float, cause: str) -> None:

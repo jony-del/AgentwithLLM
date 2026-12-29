@@ -2353,14 +2353,18 @@ class ReActAgent:
                 behavior_issue = "behavioral verifier has not passed on the final revision"
                 # Substring match: completion issues may carry a [failure_class] prefix.
                 if not any(review_issue not in issue and behavior_issue not in issue for issue in report.issues):
+                    ran_check = False
                     behavior, _ = verifier_requirements(self.session.task_run, current, self.config.verifier)
                     if behavior and not matching_verifier(self.session.task_run.verifier_runs, self.session.task_run, current):
                         await self._run_verifier(current)
+                        ran_check = True
                     matching = [r for r in self.session.task_run.reviews if r.get("revision") == current.digest and
                                 r.get("workspace") == current.workspace and r.get("contract_hash") == contract_hash(self.session.task_run)]
                     if self.session.task_run.contract.review_required and not matching:
                         await scope.run_awaitable(cast(Any, self.session.review_task)(current))
-                    current = await scope.run_awaitable(self.session.capture_revision())
+                        ran_check = True
+                    if ran_check:
+                        current = await scope.run_awaitable(self.session.capture_revision())
                     report = verify_completion(self.session.task_run, current,
                         running_processes=bool(self.process_supervisor.running()),
                         background_issues=self._background_completion_issues(),
@@ -4123,6 +4127,7 @@ class ReActAgent:
             effort=self.config.effort,
             speed="fast" if self.fast_mode else None,
             stream=self.config.stream,
+            prompt_cache=os.getenv("POLARIS_PROMPT_CACHE") == "1",
         )
 
     def _consume_fast_mode_fallback(self) -> None:

@@ -293,7 +293,8 @@ class ClaudeProvider(LLMProvider):
     async def _get_client(self):
         loop = asyncio.get_running_loop()
         if self._client is None or self._client_loop is not loop:
-            self._client = httpx.AsyncClient(timeout=None, transport=self._transport)
+            from agent_core.providers.http_policy import http_client
+            self._client = http_client(self._transport)
             self._client_loop = loop
         return self._client
 
@@ -373,6 +374,12 @@ class ClaudeProvider(LLMProvider):
             body["system"] = system
         if tools:
             body["tools"] = tools
+        if config.prompt_cache:
+            marker = {"type": "ephemeral"}
+            if system:
+                body["system"] = [{"type": "text", "text": system, "cache_control": marker}]
+            if tools:
+                body["tools"] = [*tools[:-1], {**tools[-1], "cache_control": marker}]
         return body
 
     def _headers(self, *, fast: bool = False) -> dict[str, str]:
@@ -478,8 +485,11 @@ class ClaudeProvider(LLMProvider):
         if not value:
             return None
         value = value.strip()
-        if value.isdigit():
-            return float(value)
+        from agent_core.providers.http_policy import retry_seconds
+
+        seconds = retry_seconds(value)
+        if seconds is not None:
+            return seconds
         try:
             when = parsedate_to_datetime(value)
         except (TypeError, ValueError):
@@ -774,17 +784,17 @@ class ClaudeProvider(LLMProvider):
         dtype = delta.get("type")
         if dtype == "text_delta":
             chunk = delta.get("text", "")
-            block["text"] = block.get("text", "") + chunk
+            block.setdefault("_text_parts", []).append(chunk)
             stream.on_text_delta(chunk)
         elif dtype == "thinking_delta":
             chunk = delta.get("thinking", "")
-            block["thinking"] = block.get("thinking", "") + chunk
+            block.setdefault("_thinking_parts", []).append(chunk)
             stream.on_thinking_delta(chunk)
         elif dtype == "signature_delta":
-            block["signature"] = block.get("signature", "") + delta.get("signature", "")
+            block.setdefault("_signature_parts", []).append(delta.get("signature", ""))
         elif dtype == "input_json_delta":
             chunk = delta.get("partial_json", "")
-            block["json"] = block.get("json", "") + chunk
+            block.setdefault("_json_parts", []).append(chunk)
             stream.on_tool_args_delta(block.get("name", ""), chunk)
 
     @staticmethod
@@ -797,6 +807,10 @@ class ClaudeProvider(LLMProvider):
     ) -> ToolCall | None:
         if block is None:
             return None
+        for field in ("text", "thinking", "signature", "json"):
+            parts = block.pop(f"_{field}_parts", None)
+            if parts:
+                block[field] = block.get(field, "") + "".join(parts)
         kind = block["kind"]
         if kind == "text":
             text_parts.append(block.get("text", ""))
