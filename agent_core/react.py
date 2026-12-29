@@ -786,6 +786,7 @@ class ReActAgent:
             managed_policy_listener=self._on_managed_policy_reload,
         )
         self.session.permission_grant_setter = self.permissions.add_session_rule
+        self.permissions.task_provider = lambda: self.session.task_run
         self.session.code_permission_rules = lambda: self.permissions.rules
         self.session.permission_workspace_setter = lambda path: setattr(
             self.permissions, "workspace", path
@@ -1103,6 +1104,7 @@ class ReActAgent:
             allow_unsandboxed_unattended=False,
         )
         new_session.permission_grant_setter = new_permissions.add_session_rule
+        new_permissions.task_provider = lambda: new_session.task_run
         new_session.code_permission_rules = lambda: new_permissions.rules
         new_session.permission_workspace_setter = lambda path: setattr(
             new_permissions, "workspace", path
@@ -2521,7 +2523,9 @@ class ReActAgent:
             self.session.task_run.current_revision = task_revision.digest
             for call, task_outcome in zip(result.tool_calls, tool_results, strict=True):
                 observe_verifier(self.session.task_run, call, task_outcome, task_revision)
-                if not task_outcome.ok and task_outcome.metadata.get("error_type") != "DependencyStillRunning":
+                if not task_outcome.ok and task_outcome.metadata.get("error_type") not in {
+                    "DependencyStillRunning", "ApprovalRequired", "PermissionDenied", "SandboxUnavailable",
+                }:
                     self.session.task_run.record_failure(call.name, call.arguments,
                         str(task_outcome.metadata.get("error_type", "ToolFailed")), task_revision.digest)
                 elif task_outcome.ok and (call.name in {"edit_file", "multi_edit", "apply_patch", "write_text_file", "notebook_edit", "merge_change_bundle"} or

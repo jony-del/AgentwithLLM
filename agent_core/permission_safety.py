@@ -34,7 +34,7 @@ _SECRET_PATTERNS = (
     "credentials.json",
 )
 _PROTECTED_DIRS = frozenset({".git", ".polaris", ".claude"})
-_PROTECTED_FILES = frozenset({"agent.local.toml", "agent.toml", "settings.json", "settings.local.json"})
+_PROTECTED_FILES = frozenset({"agent.local.toml", "agent.dev.toml", "agent.toml", "settings.json", "settings.local.json"})
 
 _READ_PATH_TOOLS = {
     "code_search": ("path", "."),

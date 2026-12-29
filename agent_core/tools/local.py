@@ -348,6 +348,8 @@ class ConfigTool(Tool):
 
     async def check_permissions(self, arguments: dict[str, Any], context: PermissionContext) -> PermissionResult:
         if "value" not in arguments:
+            if arguments.get("setting") not in _CONFIG_SETTINGS:
+                return PermissionResult.deny("setting is not in the public configuration allowlist")
             return PermissionResult.allow("configuration reads are local and read-only")
         if str(arguments.get("setting", "")) not in _CONFIG_SETTINGS:
             return PermissionResult.deny("setting is not in the user-writable allowlist")

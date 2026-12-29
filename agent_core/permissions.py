@@ -145,6 +145,7 @@ class PermissionPolicy:
         # policy digest actually changed (never on the constructor's initial load).
         self._managed_policy_listener = managed_policy_listener
         self.plan_state = plan_state
+        self.task_provider: Callable[[], Any] = lambda: None
         if allow_unsandboxed_unattended is None:
             opt_out = os.getenv("AGENT_SANDBOX_ALLOW_UNATTENDED", "")
             allow_unsandboxed_unattended = opt_out.strip().casefold() in {
@@ -236,6 +237,18 @@ class PermissionPolicy:
                 human_required=human or preflight.human_required,
                 classifier_approvable=False, rule_approvable=False,
             ), tool)
+        if (ctx.sandbox.isolated_checks and not human and not tool_result.bypass_immune
+                and not ctx.managed_policy.allow_managed_rules_only
+                and getattr(tool, "sandbox", None) is self.sandbox
+                and self.mode in {PermissionMode.ACCEPTEDITS, PermissionMode.AUTO}):
+            task = self.task_provider()
+            if tool.name == "run_tests" or (
+                tool.name == "run_verification" and task and task.checks_locked
+                and any(c.id == arguments.get("check_id") and c.argv == tuple(arguments.get("argv", ()))
+                        for c in task.contract.checks)
+            ):
+                return PermissionResult.allow("offline check in private source copy",
+                                              decision_source=DecisionSource.SANDBOX)
         if tool_result.behavior is PermissionBehavior.ASK and (human or not tool_result.rule_approvable):
             return self._apply_final_mode(replace(tool_result, human_required=human), tool)
 
@@ -304,6 +317,22 @@ class PermissionPolicy:
         schema_result = self._validate_schema(tool, arguments)
         if schema_result is not None:
             return schema_result
+
+        if tool.name == "enter_plan" and not self.interactive and self.mode is not PermissionMode.PLAN:
+            return PermissionResult.deny("entering plan mode requires an interactive exit approval channel")
+        task = self.task_provider()
+        if task and task.contract.allowed_paths:
+            writes = [t.raw for t in extract_path_targets(tool.name, arguments) if t.operation == "write"]
+            if tool.name == "merge_change_bundle":
+                try:
+                    writes.extend(getattr(tool, "_bundle")(arguments).contents)
+                except (ValueError, KeyError, OSError, AttributeError):
+                    return PermissionResult.deny("cannot determine bundle targets")
+            if not self.paths_allowed(writes):
+                return PermissionResult.deny("write outside task allowed_paths")
+            if (tool.name in {*_SHELL_COMMAND_TOOLS, "workflow_run"}
+                    or (tool.name in {"run_tests", "run_verification"} and not context.sandbox.isolated_checks)):
+                return PermissionResult.deny("narrow task scope requires an isolated check workspace")
 
         if context.mode in context.managed_policy.forbidden_modes:
             return PermissionResult.deny(
@@ -382,6 +411,9 @@ class PermissionPolicy:
             "dispatch_agent",
             "skill",
         }
+        if ((tool.name == "config" and "value" not in arguments)
+                or (tool.name == "rollback_checkpoint" and arguments.get("preview", True))):
+            plan_capabilities.add(tool.name)
         if (
             context.mode is PermissionMode.PLAN
             and tool.risk in {ToolRisk.WRITE, ToolRisk.DANGEROUS}
@@ -458,13 +490,32 @@ class PermissionPolicy:
             ),
         )
 
+    def paths_allowed(self, paths: list[str]) -> bool:
+        task = self.task_provider()
+        if not task or not task.contract.allowed_paths:
+            return True
+        root = (self.workspace or Path.cwd()).resolve()
+        try:
+            for path in paths:
+                relative = (root / path).resolve().relative_to(root)
+                if not any(relative.is_relative_to(Path(p)) for p in task.contract.allowed_paths):
+                    return False
+        except (OSError, RuntimeError, ValueError):
+            return False
+        return True
+
     def binding(self, tool: "Tool", arguments: dict[str, Any]) -> tuple[object, ...]:
         """Capture policy and resource identity, excluding additive session grants."""
         workspace = self.workspace or Path(getattr(tool, "workspace", Path.cwd())).resolve()
         targets = tuple((workspace / Path(t.raw).expanduser()).resolve()
                         for t in extract_path_targets(tool.name, arguments))
         admin_rules = tuple(r for r in self.rules.allow if r.source is PermissionRuleSource.MANAGED)
-        return (tool.name, exact_scope(arguments), workspace, targets, self.mode, self.managed_policy,
+        task = self.task_provider()
+        contract: tuple[object, ...] | None = (task.id, task.contract.allowed_paths) if task else None
+        if task and tool.name == "run_verification":
+            contract = (task.id, task.contract.allowed_paths, task.contract.checks, task.checks_locked)
+        return (tool.name, exact_scope(arguments), workspace, targets, contract,
+                id(getattr(tool, "sandbox", None)) if tool.name in {"run_tests", "run_verification"} else None, self.mode, self.managed_policy,
                 tuple(self.rules.deny), tuple(self.rules.ask), admin_rules, id(self.sandbox),
                 self._sandbox_state(tool.name, arguments), repr(getattr(self.sandbox, "config", None)))
 

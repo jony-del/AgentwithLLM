@@ -249,9 +249,16 @@ def _action_line(tool: "Tool", tool_call: ToolCall) -> str:
 def _project_transcript(messages: list[Message]) -> str:
     entries: list[str] = []
     for message in messages:
-        if message.role == "user" and not any(
-            message.metadata.get(key) for key in ("pinned", "hook", "stop_hook", "memory")
-        ):
+        meta = message.metadata
+        ingress = meta.get("prompt_ingress", {})
+        sources = ("initial", "between_turn", "midturn")
+        if (message.role == "user" and isinstance(ingress, dict)
+                and meta.get("prompt_source", "initial") in sources
+                and ingress.get("source", "initial") in sources
+                and not any(meta.get(key) for key in (
+                    "pinned", "hook", "stop_hook", "memory", "background_event_ids",
+                    "capability_discovery", "completion_verifier", "task_state",
+                ))):
             entries.append(_bounded_line({"user": message.content}))
             continue
         if message.role != "assistant":
@@ -294,24 +301,20 @@ def _bounded_line(value: object) -> str:
 
 
 def _parse_verdict(content: str, tool_calls: list[ToolCall]) -> tuple[bool, str] | None:
-    for call in tool_calls:
-        if call.name == _CLASSIFIER_TOOL_NAME:
-            parsed = _coerce_verdict(call.arguments)
-            if parsed is not None:
-                return parsed
+    if tool_calls:
+        if len(tool_calls) != 1 or content.strip() or tool_calls[0].name != _CLASSIFIER_TOOL_NAME:
+            return None
+        return _coerce_verdict(tool_calls[0].arguments)
 
-    decoder = json.JSONDecoder()
-    for index, char in enumerate(content):
-        if char != "{":
-            continue
-        try:
-            value, _ = decoder.raw_decode(content[index:])
-        except json.JSONDecodeError:
-            continue
-        parsed = _coerce_verdict(value)
-        if parsed is not None:
-            return parsed
-    return None
+    def unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len(dict(items)) != len(items):
+            raise ValueError("duplicate classifier keys")
+        return dict(items)
+
+    try:
+        return _coerce_verdict(json.loads(content, object_pairs_hook=unique))
+    except (ValueError, RecursionError):
+        return None
 
 
 def _coerce_verdict(value: object) -> tuple[bool, str] | None:

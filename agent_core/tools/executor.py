@@ -1767,6 +1767,11 @@ class StreamingToolBatch:
                             if admission is None or not self.executor.permissions.still_authorized(
                                     admission.tool, admission.tool_call.arguments, admission.binding):
                                 raise PermissionError("authorization expired before commit")
+                        task = self.executor.permissions.task_provider()
+                        if task and task.contract.allowed_paths:
+                            paths = await asyncio.to_thread(self._transaction.changed_paths)
+                            if not self.executor.permissions.paths_allowed(paths):
+                                raise PermissionError("transaction outside task allowed_paths")
                         commit_task = self._create_task(asyncio.to_thread(self._transaction.commit))
                         try:
                             self._committed_paths = await asyncio.shield(commit_task)

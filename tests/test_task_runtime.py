@@ -153,7 +153,8 @@ def _scripted_agent(tmp_path, responses, *, project_instructions=False, session_
     ), workspace=tmp_path)
 
 
-async def test_react_edit_verification_completion_and_durable_state(tmp_path):
+@pytest.mark.parametrize("restricted", [False, True])
+async def test_react_edit_verification_completion_and_durable_state(tmp_path, restricted):
     from agent_core.models import LLMResult, ToolCall
     check = VerificationCheck("test", (sys.executable, "-c", "assert open('f.py').read() == 'x=2\\n'"))
     (tmp_path / "f.py").write_text("x=1\n")
@@ -163,7 +164,13 @@ async def test_react_edit_verification_completion_and_durable_state(tmp_path):
         LLMResult("fixed", stop_reason="end"),
     ], session_dir=str(tmp_path.parent / "task-transcripts"))
     try:
-        result = await agent.run("fix f.py", task_contract=TaskContract("fix f.py", checks=(check,), allowed_paths=("f.py",)))
+        result = await agent.run("fix f.py", task_contract=TaskContract("fix f.py", checks=(check,), allowed_paths=("f.py",) if restricted else ()))
+        if restricted:
+            # An unrestricted host process cannot enforce the file contract.
+            assert result.status == "unverified"
+            assert not agent.session.task_run.evidence
+            assert (tmp_path / "f.py").read_text() == "x=2\n"
+            return
         assert result.status == "completed", result.answer
         assert result.verification is not None and result.verification.changed_paths == ("f.py",)
         saved = agent.session.task_store.load()

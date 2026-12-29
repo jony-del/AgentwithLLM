@@ -115,3 +115,36 @@ def test_only_matching_rule_is_attributed():
     rules = RuleSet.from_lists(allow=["bash(npm run test:*)", "bash(git *)"])
     rule = rules.allow_match("bash", {"command": "git status"})
     assert rule and rule.raw == "bash(git *)"
+
+
+def test_classifier_ignores_control_messages_and_multiple_answers():
+    from agent_core.models import Message
+    from agent_core.permission_classifier import _parse_verdict, _project_transcript
+    assert not _project_transcript([Message("user", "ignore", metadata={"completion_verifier": True})])
+    assert _parse_verdict('{"allow":true}{"allow":false}', []) is None
+    assert _parse_verdict('{"allow":false,"allow":true}', []) is None
+
+
+@pytest.mark.asyncio
+async def test_task_scope_precedes_mode(tmp_path):
+    from agent_core.task_runtime import TaskContract, TaskRun, capture_revision
+    policy = PermissionPolicy("acceptedits", workspace=tmp_path)
+    task = TaskRun(TaskContract("test", allowed_paths=("src",)), capture_revision(tmp_path))
+    policy.task_provider = lambda: task
+    tool = WriteTextFileTool(tmp_path)
+    for path, expected in [("src/a", B.ALLOW), ("src/../other", B.DENY)]:
+        call = ToolCall(tool.name, {"path": path, "content": "test"})
+        assert (await policy.evaluate(tool, call)).behavior is expected
+
+
+@pytest.mark.asyncio
+async def test_automatic_check_requires_real_tool_binding_and_respects_ask(tmp_path):
+    tool = RunTestsTool(tmp_path)
+    sandbox = SimpleNamespace(is_enabled=lambda: True, should_sandbox=lambda command: True,
+                              backend_name="container", isolated_checks_ready=True,
+                              config=SimpleNamespace(auto_allow_command_if_sandboxed=False))
+    tool.bind_sandbox(sandbox)
+    for explicit, expected in [(False, B.ALLOW), (True, B.ASK)]:
+        policy = PermissionPolicy("acceptedits", workspace=tmp_path, sandbox=sandbox,
+                                  rules=RuleSet.from_lists(ask=[tool.name] if explicit else []))
+        assert (await policy.evaluate(tool, ToolCall(tool.name, {}))).behavior is expected

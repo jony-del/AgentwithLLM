@@ -1,0 +1,12 @@
+# Explicit offline development preset. Supply a trusted pinned container image.
+permission = "acceptedits"
+
+[sandbox]
+enabled = true
+backend = "container"
+isolated_checks = true
+auto_allow_command_if_sandboxed = false
+allow_unattended_unsandboxed = false
+
+[sandbox.container]
+auto_pull = false

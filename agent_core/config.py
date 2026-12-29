@@ -216,6 +216,13 @@ def load_agent_toml(path: str | Path = "agent.toml") -> dict[str, Any]:
     raw = _read_toml(config_path)
     if str(path) == _REPO_DEFAULT_CONFIG and raw:
         raw = _apply_repo_trust(config_path, raw)
+    if config_path.name == "agent.dev.toml":
+        project = _read_toml(config_path.with_name("agent.toml"))
+        limits = project.get("permissions", {})
+        if isinstance(limits, dict):
+            raw = _merge_restrictions({"permissions": {
+                k: limits[k] for k in ("ask", "deny") if k in limits
+            }}, raw)
     local = _local_overlay(config_path)
     return _merge_restrictions(_merge_restrictions(user, raw), local)
 
