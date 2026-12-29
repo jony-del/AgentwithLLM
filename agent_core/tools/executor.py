@@ -69,6 +69,7 @@ class _PreparedCall:
         *,
         provisional: bool = False,
         authorization_deferred: bool = False,
+        binding: tuple[object, ...] = (),
     ) -> None:
         self.index = index
         self.tool_call = tool_call
@@ -78,6 +79,7 @@ class _PreparedCall:
         self.reason = reason
         self.provisional = provisional
         self.authorization_deferred = authorization_deferred
+        self.binding = binding
         self.start_observed = not provisional
 
 
@@ -205,6 +207,9 @@ class ToolExecutor:
         execution_context: ToolExecutionContext | None = None,
     ) -> ToolResult:
         try:
+            if not self.permissions.still_authorized(prepared.tool, prepared.tool_call.arguments, prepared.binding):
+                return ToolResult(prepared.tool.name, "Authorization expired before execution", ok=False,
+                                  metadata={"error_type": "PermissionDenied"})
             context = execution_context or ToolExecutionContext(uuid.uuid4().hex)
             session = self.registry._runtime.get("session")
             codeintel = getattr(session, "codeintel_config", None) if session is not None else None
@@ -429,11 +434,12 @@ class ToolExecutor:
                 rewritten_call.arguments,
                 label=self._render_args(tool, rewritten_call),
             )
-            self.permissions.last_permission_updates = ()
         permission_context = self.permissions.build_context(tool, rewritten_call.arguments)
         permission_result = await self.permissions.evaluate(
             tool, rewritten_call, context=permission_context
         )
+        permission_context = replace(permission_context, managed_policy=self.permissions.managed_policy)
+        initial_result = permission_result
         originating_rule = permission_result.matched_rule
         if permission_result.updated_arguments is not None:
             rewritten_call = replace(rewritten_call, arguments=dict(permission_result.updated_arguments))
@@ -448,6 +454,8 @@ class ToolExecutor:
                     "invalid permission-rewritten arguments",
                     tool=tool,
                 )
+        binding = (() if permission_result.behavior is PermissionBehavior.DENY
+                   else self.permissions.binding(tool, rewritten_call.arguments))
         decision = self.permissions.as_legacy_decision(permission_result)
         classifier_verdict: AutoPermissionVerdict | None = None
         if provisional and not decision.allowed:
@@ -550,7 +558,8 @@ class ToolExecutor:
         # resolves the ask; a deny refuses it; no opinion falls through to the normal
         # path (interactive prompt / collapsed denial).
         hook_verdict: dict[str, object] | None = None
-        if (decision.ask_user or decision.ask_collapsed) and self.hooks.permission_request_hooks:
+        if ((decision.ask_user or decision.ask_collapsed) and self.hooks.permission_request_hooks
+                and not permission_result.human_required):
             outcome = await self._run_permission_request(
                 tool, rewritten_call, decision.reason, execution_scope=execution_scope
             )
@@ -585,6 +594,9 @@ class ToolExecutor:
             decision = await asyncio.to_thread(
                 self.permissions.confirm, decision, tool, rewritten_call
             )
+        if decision.allowed and tool.name == "exit_plan" and was_pending_ask:
+            # Only a verified subset of the plan bundle can reach this point.
+            binding = self.permissions.binding(tool, rewritten_call.arguments)
         if tool.name == "exit_plan" and isinstance(pending_ask_metadata, dict):
             pending_ask_metadata = dict(pending_ask_metadata)
             requested = rewritten_call.arguments.get("requested_permissions", [])
@@ -611,7 +623,7 @@ class ToolExecutor:
             classifier_payload = asdict(classifier_verdict) if classifier_verdict is not None else None
             permission_updates: list[dict[str, str]] = []
             permission_update: PermissionUpdate
-            for permission_update in self.permissions.last_permission_updates:
+            for permission_update in decision.updates:
                 permission_updates.append(
                     {
                         "behavior": permission_update.behavior.value,
@@ -627,14 +639,18 @@ class ToolExecutor:
                 classifier_payload,
                 permission_updates,
             )
-            payload["decision"] = asdict(decision)  # compatibility for existing replay readers
+            payload["original_behavior"] = initial_result.behavior.value
+            payload["original_source"] = initial_result.decision_source.value
+            payload["decision"] = {key: value for key, value in asdict(decision).items() if key != "updates"}
             if hook_verdict is not None:
                 payload["permission_request_hook"] = hook_verdict
             if classifier_verdict is not None:
                 payload["auto_classifier"] = classifier_payload
             await self.logger.write("permission", payload)
         if not decision.allowed:
-            result = ToolResult(tool.name, f"Tool denied: {decision.reason}", ok=False)
+            category = ("ApprovalRequired" if decision.ask_collapsed else "PermissionDenied")
+            result = ToolResult(tool.name, f"Tool denied: {decision.reason}", ok=False,
+                                metadata={"error_type": category, "source": permission_result.decision_source.value})
             if provisional:
                 return result
             return await self._finish(rewritten_call, result, decision.reason)
@@ -685,7 +701,7 @@ class ToolExecutor:
             tool,
             policy,
             decision.reason,
-            provisional=provisional,
+            provisional=provisional, binding=binding,
         )
 
     async def _observe_provisional_start(self, prepared: _PreparedCall) -> None:
@@ -1746,6 +1762,11 @@ class StreamingToolBatch:
             else:
                 try:
                     if self._transaction is not None:
+                        for staged in transactional:
+                            admission = staged.prepared
+                            if admission is None or not self.executor.permissions.still_authorized(
+                                    admission.tool, admission.tool_call.arguments, admission.binding):
+                                raise PermissionError("authorization expired before commit")
                         commit_task = self._create_task(asyncio.to_thread(self._transaction.commit))
                         try:
                             self._committed_paths = await asyncio.shield(commit_task)
@@ -1810,6 +1831,13 @@ class StreamingToolBatch:
             if not tracked.observed:
                 prepared = tracked.prepared
                 if prepared is not None:
+                    if (prepared.policy.safety is ExecutionSafety.SPECULATIVE_SAFE
+                            and not self.executor.permissions.still_authorized(
+                                prepared.tool, prepared.tool_call.arguments, prepared.binding)):
+                        tracked.result = ToolResult(
+                            prepared.tool.name, "Authorization expired before publication",
+                            ok=False, metadata={"error_type": "PermissionDenied"},
+                        )
                     tracked.result = await self.executor._post_and_finish(
                         prepared, tracked.result
                     )

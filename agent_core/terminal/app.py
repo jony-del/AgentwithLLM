@@ -453,6 +453,7 @@ class TerminalRenderer:
         from prompt_toolkit.key_binding import KeyBindings
 
         self._print_permission_panel(request.tool_name, request.risk, dict(request.arguments))
+        self.emit("Reason: " + request.reason)
         if request.tool_name == "exit_plan" and request.arguments.get("requested_permissions"):
             return await self._ask_plan_permission_bundle_async(request)
         if request.suggestions:

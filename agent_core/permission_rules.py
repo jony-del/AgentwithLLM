@@ -30,6 +30,10 @@ Pure functions only; nothing here is async.
 from __future__ import annotations
 
 import re
+import hashlib
+import json
+import os
+from pathlib import Path
 import shlex
 from dataclasses import dataclass, field
 from typing import Any
@@ -127,6 +131,8 @@ class RuleSet:
     deny: list[ParsedRule] = field(default_factory=list)
     ask: list[ParsedRule] = field(default_factory=list)
 
+    workspace: Path | None = field(default=None, repr=False)
+
     @classmethod
     def from_lists(
         cls,
@@ -146,6 +152,9 @@ class RuleSet:
                     out.append(rule)
             return out
 
+        for item in [*(deny or []), *(ask or [])]:
+            if parse_rule(item) is None:
+                raise ValueError(f"invalid restrictive permission rule: {item!r}")
         return cls(allow=_parse(allow), deny=_parse(deny), ask=_parse(ask))
 
     def merge(self, other: "RuleSet") -> "RuleSet":
@@ -154,6 +163,7 @@ class RuleSet:
             allow=self.allow + other.allow,
             deny=self.deny + other.deny,
             ask=self.ask + other.ask,
+            workspace=self.workspace or other.workspace,
         )
 
     @property
@@ -225,14 +235,47 @@ class RuleSet:
         whole = next((rule for rule in scoped if rule.content is None), None)
         if whole is not None:
             return _public_rule(whole, behavior)
-        patterns = [r.content for r in scoped if r.content is not None]
-
+        for rule in scoped:
+            if rule.content and rule.content.startswith("exact-sha256:"):
+                if rule.content == exact_scope(arguments):
+                    return _public_rule(rule, behavior)
+        scoped = [r for r in scoped if not (r.content or "").startswith("exact-sha256:")]
         command_arg = _SHELL_COMMAND_TOOLS.get(tool_name)
         if command_arg is not None:
             command = str(arguments.get(command_arg, ""))
-            if _match_shell_command(command, patterns, behavior):
-                return _public_rule(scoped[0], behavior)
-            return None
+            matches: list[ParsedRule] = []
+            for part in _split_subcommands(command):
+                forms = [_normalize_subcommand(part)]
+                if behavior is not PermissionBehavior.ALLOW:
+                    forms.append(part.strip())
+                hit = next((r for r in scoped if r.content and any(
+                    _match_shell_rule(r.content, form) for form in forms if form)), None)
+                if hit is None:
+                    if behavior is PermissionBehavior.ALLOW:
+                        return None
+                    continue
+                matches.append(hit)
+            if not matches:
+                return None
+            return _public_rule(matches[0], behavior, matches)
+
+        if self.workspace is not None:
+            from agent_core.permission_safety import extract_path_targets
+            targets = extract_path_targets(tool_name, arguments)
+            if targets:
+                hits: list[ParsedRule] = []
+                for target in targets:
+                    path_variants = path_forms(self.workspace, target.raw, behavior)
+                    hit = next((r for r in scoped if r.content and any(
+                        _glob_match(os.path.normcase(r.content).replace(chr(92), "/"), form)
+                        for form in path_variants)), None)
+                    if hit is None and behavior is PermissionBehavior.ALLOW:
+                        return None
+                    if hit is not None:
+                        hits.append(hit)
+                return _public_rule(hits[0], behavior, hits) if hits else None
+            if tool_name in {"apply_patch", "rollback_checkpoint", "notebook_edit"}:
+                return None
 
         candidate = _candidate_string(tool_name, arguments)
         if candidate is None:
@@ -262,15 +305,43 @@ def _rule_sort_key(rule: ParsedRule) -> tuple[int, int]:
     return (len(rule.content or ""), _SOURCE_AUTHORITY[rule.source])
 
 
-def _public_rule(rule: ParsedRule, behavior: PermissionBehavior) -> PermissionRule:
+def exact_scope(arguments: dict[str, Any]) -> str:
+    payload = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return "exact-sha256:" + hashlib.sha256(payload.encode()).hexdigest()
+
+
+def path_forms(root: Path, raw: str, behavior: PermissionBehavior) -> set[str]:
+    def normalized(value: str) -> str:
+        return os.path.normcase(value).replace(chr(92), "/")
+
+    forms = set() if behavior is PermissionBehavior.ALLOW else {normalized(raw)}
+    try:
+        path = Path(raw).expanduser()
+        resolved = (root / path).resolve()
+        relative = resolved.relative_to(root)
+        forms.update((normalized(str(relative)), normalized(str(resolved))))
+    except (OSError, RuntimeError, ValueError):
+        pass  # inspect_paths independently denies unresolved and escaping targets
+    return forms
+
+
+def _public_rule(rule: ParsedRule, behavior: PermissionBehavior,
+                 matches: list[ParsedRule] | None = None) -> PermissionRule:
     raw = rule.tool_name if rule.content is None else f"{rule.tool_name}({rule.content})"
-    return PermissionRule(rule.source, behavior, rule.tool_name, rule.content, raw)
+    return PermissionRule(rule.source, behavior, rule.tool_name, rule.content, raw,
+                          tuple((m.source, m.content or "") for m in matches or []))
 
 
 # -- scalar (path / url / target) matching ------------------------------------------
 
 
 def _candidate_string(tool_name: str, arguments: dict[str, Any]) -> str | None:
+    if tool_name == "skill":
+        return str(arguments.get("command", ""))
+    if tool_name == "web_fetch":
+        return str(arguments.get("url", ""))
+    if tool_name == "run_verification":
+        return None  # exact_scope includes both check_id and the complete argv
     for key in _CANDIDATE_KEYS:
         value = arguments.get(key)
         if isinstance(value, str) and value:

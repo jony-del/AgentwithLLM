@@ -11,7 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 from agent_core.command_security import analyze_command
 from agent_core.permission_types import PermissionContext, PermissionResult
 
-PERMISSION_AUDIT_SCHEMA_VERSION = 2
+PERMISSION_AUDIT_SCHEMA_VERSION = 3
 
 _SENSITIVE_KEY = re.compile(
     r"(?i)(?:password|passwd|token|authorization|cookie|api[_-]?key|private[_-]?key|credential|secret)"
@@ -66,8 +66,10 @@ def build_permission_audit_event(
     if result.matched_rule is not None:
         matched_rule = {
             "tool": result.matched_rule.tool_name,
-            "content": result.matched_rule.content,
+            "content": _digest_summary(result.matched_rule.content) if result.matched_rule.content else None,
             "behavior": result.matched_rule.behavior.value,
+            "matches": [{"source": source.value, "scope": _digest_summary(pattern)}
+                        for source, pattern in result.matched_rule.matches],
         }
         rule_source = result.matched_rule.source.value
     return {
@@ -90,7 +92,9 @@ def build_permission_audit_event(
         "classifier_result": sanitize_log_payload(classifier_result),
         "auto_fallback": (result.metadata or {}).get("auto_fallback"),
         "failure_kind": (result.metadata or {}).get("failure_kind"),
-        "permission_updates": sanitize_log_payload(permission_updates or []),
+        "permission_updates": [
+            {**item, "rule": _digest_summary(str(item["rule"]))} for item in permission_updates or []
+        ],
         "persisted": any(
             getattr(update.get("destination", "session"), "value", update.get("destination", "session"))
             != "session"

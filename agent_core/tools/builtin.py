@@ -394,21 +394,12 @@ class RunTestsTool(WorkspacePathMixin, SessionAwareMixin, SandboxAwareMixin, Too
         invalid = _unsafe_test_arguments(arguments)
         if invalid is not None:
             return PermissionResult.deny(invalid, decision_source=DecisionSource.TOOL)
-        allow_rule = context.rules.allow_match(self.name, arguments) if context.rules is not None else None
-        if allow_rule is not None:
-            return PermissionResult.allow(
-                "test invocation allowed by rule",
-                decision_source=DecisionSource.RULE,
-                matched_rule=allow_rule,
-            )
-        if self.name in context.session_authorizations.tool_names:
-            return PermissionResult.allow("tests allowed for this session", decision_source=DecisionSource.RULE)
         if context.sandbox.auto_allow_enabled and context.sandbox.will_sandbox:
             return PermissionResult.passthrough("sandbox policy may allow this test invocation")
         if context.mode is PermissionMode.BYPASS:
             return PermissionResult.passthrough("test invocation may be resolved by bypass mode")
         return PermissionResult.ask(
-            "workspace tests execute project code and require review",
+            "workspace tests execute project code and require review", rule_approvable=True,
             classifier_approvable=True,
             metadata={"target": str(arguments.get("target", ""))[:200]},
         )

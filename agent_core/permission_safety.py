@@ -15,11 +15,8 @@ from agent_core.permission_rules import _match_domain
 from agent_core.permission_types import (
     DecisionSource,
     PermissionContext,
-    PermissionBehavior,
     PermissionMode,
     PermissionResult,
-    PermissionRule,
-    PermissionRuleSource,
 )
 from agent_core.unified_diff import PatchError, parse_unified_diff
 
@@ -37,7 +34,7 @@ _SECRET_PATTERNS = (
     "credentials.json",
 )
 _PROTECTED_DIRS = frozenset({".git", ".polaris", ".claude"})
-_PROTECTED_FILES = frozenset({"agent.toml", "settings.json", "settings.local.json"})
+_PROTECTED_FILES = frozenset({"agent.local.toml", "agent.toml", "settings.json", "settings.local.json"})
 
 _READ_PATH_TOOLS = {
     "code_search": ("path", "."),
@@ -53,6 +50,7 @@ _WRITE_PATH_TOOLS = {
     "write_text_file": "path",
     "edit_file": "path",
     "multi_edit": "path",
+    "notebook_edit": "notebook_path",
 }
 
 
@@ -93,6 +91,10 @@ def extract_path_targets(tool_name: str, arguments: dict[str, Any]) -> list[Path
     if write_key is not None:
         value = arguments.get(write_key)
         return [PathTarget(str(value), "write")] if value is not None else []
+
+    if tool_name == "rollback_checkpoint":
+        return [PathTarget(str(p), "read" if arguments.get("preview", True) else "write")
+                for p in arguments.get("paths", [])]
 
     if tool_name == "apply_patch":
         patch = str(arguments.get("patch", ""))
@@ -136,7 +138,7 @@ def inspect_paths(
             decision_source=DecisionSource.CENTRAL_SAFETY,
         )
 
-    resolved_targets: list[str] = []
+    pending: PermissionResult | None = None
     for target in targets:
         raw_secret = is_secret_path(target.raw)
         try:
@@ -150,13 +152,12 @@ def inspect_paths(
                 decision_source=DecisionSource.CENTRAL_SAFETY,
                 metadata={"path": target.raw, "operation": target.operation},
             )
-        resolved_targets.append(str(resolved))
         # Check both spellings: the supplied path catches a security-looking name on a
         # non-existent target; the resolved path catches a symlink to one.
         secret = raw_secret or is_secret_path(resolved)
         protected = is_protected_path(target.raw) or is_protected_path(resolved)
         if target.operation == "read" and secret:
-            return PermissionResult.ask(
+            pending = PermissionResult.ask(
                 "accessing a secret-bearing path requires explicit approval",
                 decision_source=DecisionSource.CENTRAL_SAFETY,
                 metadata={"path": target.raw, "operation": "read"},
@@ -171,13 +172,13 @@ def inspect_paths(
                 metadata={"path": target.raw, "operation": "write"},
             )
         if target.operation == "write" and (secret or protected):
-            return PermissionResult.ask(
+            pending = PermissionResult.ask(
                 "writing a protected path or secret-bearing file requires explicit approval",
                 decision_source=DecisionSource.CENTRAL_SAFETY,
                 metadata={"path": target.raw, "operation": "write"},
                 bypass_immune=True,
             )
-    return None
+    return pending
 
 
 def ordinary_read_permission(
@@ -185,13 +186,6 @@ def ordinary_read_permission(
     arguments: dict[str, Any],
     context: PermissionContext,
 ) -> PermissionResult:
-    allow_rule = context.rules.allow_match(tool_name, arguments) if context.rules is not None else None
-    if allow_rule is not None:
-        return PermissionResult.allow(
-            "read allowed by rule",
-            decision_source=DecisionSource.RULE,
-            matched_rule=allow_rule,
-        )
     return PermissionResult.allow("ordinary workspace read", decision_source=DecisionSource.TOOL)
 
 
@@ -200,24 +194,6 @@ def ordinary_write_permission(
     arguments: dict[str, Any],
     context: PermissionContext,
 ) -> PermissionResult:
-    allow_rule = context.rules.allow_match(tool_name, arguments) if context.rules is not None else None
-    if allow_rule is not None:
-        return PermissionResult.allow(
-            "edit allowed by rule",
-            decision_source=DecisionSource.RULE,
-            matched_rule=allow_rule,
-        )
-    if tool_name in context.session_authorizations.tool_names:
-        return PermissionResult.allow(
-            "edit allowed for this session",
-            decision_source=DecisionSource.RULE,
-            matched_rule=PermissionRule(
-                PermissionRuleSource.SESSION,
-                PermissionBehavior.ALLOW,
-                tool_name,
-                raw=tool_name,
-            ),
-        )
     if context.mode in {PermissionMode.ACCEPTEDITS, PermissionMode.AUTO}:
         return PermissionResult.allow(
             "mode allows an ordinary workspace file edit",
@@ -231,7 +207,7 @@ def ordinary_write_permission(
             decision_source=DecisionSource.CENTRAL_SAFETY,
         )
     return PermissionResult.ask(
-        "ordinary workspace file edit requires confirmation",
+        "ordinary workspace file edit requires confirmation", rule_approvable=True,
         decision_source=DecisionSource.TOOL,
     )
 

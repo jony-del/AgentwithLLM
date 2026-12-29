@@ -187,11 +187,12 @@ class RunVerificationTool(SessionAwareMixin, SandboxAwareMixin, Tool):
         analysis = analyze_command(shlex.join(str(x) for x in argv))
         if analysis.behavior is PermissionBehavior.DENY:
             return PermissionResult.deny(analysis.reason)
-        if not analysis.bypass_immune and (context.mode is PermissionMode.BYPASS or
-                (context.rules is not None and context.rules.allow_match(self.name, arguments) is not None)):
+        if not analysis.bypass_immune and context.mode is PermissionMode.BYPASS:
             return PermissionResult.passthrough("explicit verification invocation may be allowed by policy")
-        return PermissionResult.ask("verification executes project code", classifier_approvable=True,
-                                    bypass_immune=analysis.bypass_immune)
+        return PermissionResult.ask(
+            "verification executes project code", classifier_approvable=analysis.classifier_approvable,
+            bypass_immune=analysis.bypass_immune, rule_approvable=not analysis.bypass_immune,
+        )
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
         task = self.session.task_run

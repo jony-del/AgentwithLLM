@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -19,12 +20,14 @@ from agent_core.models import ToolRisk
 from agent_core.permission_rules import (
     _SHELL_COMMAND_TOOLS,
     RuleSet,
+    exact_scope,
     _normalize_subcommand,
     _split_subcommands,
 )
 from agent_core.permission_safety import (
     check_web_endpoint,
     inspect_paths,
+    extract_path_targets,
 )
 from agent_core.permission_types import (
     DecisionSource,
@@ -94,6 +97,7 @@ class PermissionDecision:
     reason: str = ""
     ask_collapsed: bool = False
     classify: bool = False
+    updates: tuple[PermissionUpdate, ...] = ()
 
 
 class PermissionPolicy:
@@ -136,6 +140,7 @@ class PermissionPolicy:
         self._managed_snapshot_override = managed_policy
         self.managed_policy = managed_policy or managed_definition.snapshot()
         self._managed_reload_error: str | None = None
+        self._bind_effective_rules()
         # Optional observability hook: notified once per successful reload whose
         # policy digest actually changed (never on the constructor's initial load).
         self._managed_policy_listener = managed_policy_listener
@@ -152,7 +157,6 @@ class PermissionPolicy:
         self._session_allow: set[str] = set()
         self._session_allow_commands: set[str] = set()
         self._validators: dict[tuple[str, int], Draft202012Validator] = {}
-        self.last_permission_updates: tuple[PermissionUpdate, ...] = ()
 
     async def evaluate(
         self,
@@ -193,31 +197,47 @@ class PermissionPolicy:
         )
 
         preflight = await self._preflight(tool, arguments, ctx)
-        if preflight is not None:
-            return self._apply_final_mode(preflight, tool)
+        if preflight is not None and preflight.behavior is PermissionBehavior.DENY:
+            return preflight
 
+        # An ASK is a pending constraint. Only a hard denial can short-circuit
+        # subsequent safety checks. Never run hooks again for a tool rewrite.
         try:
-            tool_result = await tool.check_permissions(arguments, ctx)
-        except Exception as exc:  # tool policy bugs may never fail open
+            tool_result = await tool.check_permissions(deepcopy(arguments), ctx)
+            if tool_result.behavior is PermissionBehavior.DENY:
+                return tool_result
+            if tool_result.updated_arguments is not None:
+                updated = deepcopy(tool_result.updated_arguments)
+                if updated != arguments:
+                    arguments = updated
+                    ctx = self.build_context(tool, arguments)
+                    check = await self._preflight(tool, arguments, ctx)
+                    if check is not None and check.behavior is PermissionBehavior.DENY:
+                        return check
+                    preflight = check or preflight
+                    final = await tool.check_permissions(deepcopy(arguments), ctx)
+                    if final.behavior is PermissionBehavior.DENY:
+                        return final
+                    if final.updated_arguments is not None and final.updated_arguments != arguments:
+                        return PermissionResult.deny("unstable permission rewrite")
+                    if tool_result.behavior is PermissionBehavior.ASK:
+                        preflight = preflight or tool_result
+                    tool_result = replace(final, updated_arguments=arguments)
+        except Exception as exc:
             return PermissionResult.deny(
                 f"tool permission check failed: {type(exc).__name__}",
                 decision_source=DecisionSource.TOOL,
-                metadata={"error": str(exc)[:200]},
             )
 
-        if tool_result.updated_arguments is not None:
-            updated = dict(tool_result.updated_arguments)
-            updated_context = self.build_context(tool, updated)
-            updated_preflight = await self._preflight(tool, updated, updated_context)
-            if updated_preflight is not None:
-                return self._apply_final_mode(updated_preflight, tool)
-            arguments = updated
-            ctx = updated_context
-
-        if tool_result.behavior is PermissionBehavior.DENY:
-            return tool_result
-        if tool_result.behavior is PermissionBehavior.ASK:
-            return self._apply_final_mode(tool_result, tool)
+        human = tool.requires_user_interaction or tool_result.human_required
+        if preflight is not None:
+            return self._apply_final_mode(replace(
+                preflight, updated_arguments=tool_result.updated_arguments,
+                human_required=human or preflight.human_required,
+                classifier_approvable=False, rule_approvable=False,
+            ), tool)
+        if tool_result.behavior is PermissionBehavior.ASK and (human or not tool_result.rule_approvable):
+            return self._apply_final_mode(replace(tool_result, human_required=human), tool)
 
         if tool.requires_user_interaction:
             return self._apply_final_mode(
@@ -225,7 +245,7 @@ class PermissionPolicy:
                     "tool requires an explicit interactive approval channel",
                     decision_source=DecisionSource.CENTRAL_SAFETY,
                     updated_arguments=tool_result.updated_arguments,
-                    bypass_immune=True,
+                    bypass_immune=True, human_required=True,
                 ),
                 tool,
             )
@@ -244,30 +264,6 @@ class PermissionPolicy:
                     decision_source=DecisionSource.MODE,
                     updated_arguments=tool_result.updated_arguments,
                 )
-            if self._session_allowed(tool.name, arguments):
-                return PermissionResult.allow(
-                    "allowed for this session",
-                    decision_source=DecisionSource.RULE,
-                    updated_arguments=tool_result.updated_arguments,
-                    matched_rule=PermissionRule(
-                        PermissionRuleSource.SESSION,
-                        PermissionBehavior.ALLOW,
-                        tool.name,
-                        raw=tool.name,
-                    ),
-                )
-            allow_rule = self._allow_match(tool.name, arguments)
-            if allow_rule is not None:
-                return PermissionResult.allow(
-                    "allowed by rule",
-                    decision_source=DecisionSource.RULE,
-                    updated_arguments=tool_result.updated_arguments,
-                    matched_rule=allow_rule,
-                )
-            return self._apply_final_mode(
-                self._risk_fallback(tool, tool_result.updated_arguments), tool
-            )
-
         # Session/explicit allow provenance is retained even when the tool independently
         # classified the operation as safe.  These checks occur after every deny/ask.
         if self._session_allowed(tool.name, arguments):
@@ -291,7 +287,12 @@ class PermissionPolicy:
                 matched_rule=allow_rule,
             )
 
-        # Tool ALLOW is honored only after every central/rule check above succeeded.
+        if tool_result.behavior is PermissionBehavior.PASSTHROUGH:
+            return self._apply_final_mode(
+                self._risk_fallback(tool, tool_result.updated_arguments), tool
+            )
+        if tool_result.behavior is PermissionBehavior.ASK:
+            return self._apply_final_mode(tool_result, tool)
         return tool_result
 
     async def _preflight(
@@ -433,8 +434,8 @@ class PermissionPolicy:
             sandbox=sandbox,
             rules=self.rules,
             session_authorizations=SessionAuthorizationView(
-                frozenset(self._session_allow),
-                frozenset(self._session_allow_commands),
+                frozenset() if self.managed_policy.allow_managed_rules_only else frozenset(self._session_allow),
+                frozenset() if self.managed_policy.allow_managed_rules_only else frozenset(self._session_allow_commands),
             ),
             is_subagent=self.is_subagent,
             parent_mode=self.parent_mode,
@@ -456,6 +457,22 @@ class PermissionPolicy:
                 artifact_path=getattr(self.plan_state, "artifact_path", None),
             ),
         )
+
+    def binding(self, tool: "Tool", arguments: dict[str, Any]) -> tuple[object, ...]:
+        """Capture policy and resource identity, excluding additive session grants."""
+        workspace = self.workspace or Path(getattr(tool, "workspace", Path.cwd())).resolve()
+        targets = tuple((workspace / Path(t.raw).expanduser()).resolve()
+                        for t in extract_path_targets(tool.name, arguments))
+        admin_rules = tuple(r for r in self.rules.allow if r.source is PermissionRuleSource.MANAGED)
+        return (tool.name, exact_scope(arguments), workspace, targets, self.mode, self.managed_policy,
+                tuple(self.rules.deny), tuple(self.rules.ask), admin_rules, id(self.sandbox),
+                self._sandbox_state(tool.name, arguments), repr(getattr(self.sandbox, "config", None)))
+
+    def still_authorized(self, tool: "Tool", arguments: dict[str, Any], binding: tuple[object, ...]) -> bool:
+        try:
+            return self.refresh_managed_policy() is None and self.binding(tool, arguments) == binding
+        except (ValueError, OSError, RuntimeError):
+            return False
 
     def _validate_schema(self, tool: "Tool", arguments: dict[str, Any]) -> PermissionResult | None:
         schema = tool.input_schema
@@ -513,7 +530,7 @@ class PermissionPolicy:
                 matched_rule=result.matched_rule,
             )
         if self.mode is PermissionMode.AUTO and result.classifier_approvable:
-            if tool.requires_user_interaction:
+            if tool.requires_user_interaction or result.human_required:
                 return result
             metadata = dict(result.metadata or {})
             metadata["automated_evaluation"] = True
@@ -529,6 +546,11 @@ class PermissionPolicy:
             )
         return result
 
+    def _bind_effective_rules(self) -> None:
+        self.rules.workspace = self.workspace
+        if self.managed_policy.allow_managed_rules_only:
+            self.rules.allow = [r for r in self.rules.allow if r.source is PermissionRuleSource.MANAGED]
+
     def refresh_managed_policy(self) -> str | None:
         """Refresh the administrator policy at a tool boundary; errors fail closed."""
         if self._managed_snapshot_override is not None:
@@ -542,6 +564,7 @@ class PermissionPolicy:
         previous_digest = self.managed_policy.policy_digest
         self.managed_policy = snapshot
         self.rules = definition.rules().merge(self._base_rules).merge(self._session_rules)
+        self._bind_effective_rules()
         self._managed_reload_error = None
         if self._managed_policy_listener is not None and snapshot.policy_digest != previous_digest:
             self._managed_policy_listener(snapshot, definition)
@@ -629,29 +652,23 @@ class PermissionPolicy:
 
     def suggested_rules(self, tool: "Tool", tool_call: "ToolCall") -> tuple[PermissionSuggestion, ...]:
         """Return least-privilege exact grants suitable for a session or config file."""
-        command_arg = _SHELL_COMMAND_TOOLS.get(tool.name)
-        if command_arg is not None:
-            suggestions = []
-            for part in _split_subcommands(str(tool_call.arguments.get(command_arg, ""))):
-                normalized = _normalize_subcommand(part)
-                if normalized:
-                    suggestions.append(
-                        PermissionSuggestion(
-                            f"{tool.name}({normalized})",
-                            "exact normalized shell subcommand",
-                        )
-                    )
-            return tuple(suggestions)
-        for key in ("path", "file_path", "url", "target", "pattern"):
-            value = tool_call.arguments.get(key)
-            if isinstance(value, str) and value.strip():
-                return (
-                    PermissionSuggestion(
-                        f"{tool.name}({value.strip()})",
-                        f"exact {key} for this tool",
-                    ),
-                )
-        return (PermissionSuggestion(tool.name, "whole-tool grant; review scope carefully"),)
+        args = tool_call.arguments
+        if (tool.requires_user_interaction or self.managed_policy.allow_managed_rules_only
+                or self.rules.ask_match(tool.name, args)):
+            return ()
+        if tool.name in {"edit_file", "write_text_file", "multi_edit", "read_text_file", "notebook_edit"}:
+            path = str(args.get("path") if tool.name != "notebook_edit" else args.get("notebook_path"))
+            if (path and not any(ch in path for ch in "*?()") and path == path.strip()
+                    and not path.startswith(("domain:", "exact-sha256:"))):
+                return (PermissionSuggestion(f"{tool.name}({path})", "this file only"),)
+        if tool.name in _SHELL_COMMAND_TOOLS:
+            import re
+            if not re.fullmatch(r"[a-zA-Z0-9_ ./:-]+", str(args.get("command", ""))):
+                return ()
+        if tool.name in {"workflow_run", "capability_activate", "config", "rollback_checkpoint",
+                          "cron_create", "cron_delete", "cron_delivery_retry", "exit_worktree"}:
+            return ()
+        return (PermissionSuggestion(f"{tool.name}({exact_scope(args)})", "exact arguments only"),)
 
     def add_session_rule(self, rule: str) -> None:
         parsed = RuleSet.from_lists(allow=[rule], source=PermissionRuleSource.SESSION)
@@ -660,6 +677,7 @@ class PermissionPolicy:
         self._session_rules = self._session_rules.merge(parsed)
         # Preserve the current managed definition while immediately activating the rule.
         self.rules = self.rules.merge(parsed)
+        self._bind_effective_rules()
 
     def inherit_scoped_session_grants(
         self, parent: "PermissionPolicy", allowed_tools: frozenset[str]
@@ -675,6 +693,7 @@ class PermissionPolicy:
         )
         self._session_rules = self._session_rules.merge(inherited)
         self.rules = self.rules.merge(inherited)
+        self._bind_effective_rules()
 
     def _apply_updates(self, updates: tuple[PermissionUpdate, ...]) -> None:
         destinations = {update.destination for update in updates}
@@ -698,21 +717,20 @@ class PermissionPolicy:
             persist_allow_rules(tuple(item.rule for item in persistent), destination, workspace)
         for update in updates:
             self.add_session_rule(update.rule)
-        self.last_permission_updates = updates
 
     def confirm(self, decision: PermissionDecision, tool: "Tool", tool_call: "ToolCall") -> PermissionDecision:
         if not decision.ask_user or self.prompter is None:
             return decision
-        self.last_permission_updates = ()
+        initial_binding = self.binding(tool, tool_call.arguments)
+        suggestions = self.suggested_rules(tool, tool_call)
         request = PermissionRequest(
             tool.name,
             tool.risk.value,
-            dict(tool_call.arguments),
+            deepcopy(tool_call.arguments),
             decision.reason,
-            self.suggested_rules(tool, tool_call),
-            self.managed_policy.disable_persistent_grants
-            or self.managed_policy.allow_managed_rules_only,
-            self.managed_policy.allow_managed_rules_only,
+            suggestions,
+            self.managed_policy.disable_persistent_grants or not suggestions or self.is_subagent,
+            not suggestions,
         )
         try:
             import inspect
@@ -720,20 +738,36 @@ class PermissionPolicy:
             inspect.signature(self.prompter).bind(request)
         except (TypeError, ValueError):
             # Legacy embedded-client adapter: (tool_name, risk, arguments) -> choice.
-            choice = self.prompter(tool.name, tool.risk.value, tool_call.arguments)
+            choice = self.prompter(tool.name, tool.risk.value, deepcopy(tool_call.arguments))
         else:
             choice = self.prompter(request)
+        if not self.still_authorized(tool, tool_call.arguments, initial_binding):
+            return PermissionDecision(False, reason="policy changed during approval")
         if isinstance(choice, PermissionResponse):
             if not choice.allow:
                 return PermissionDecision(False, reason=choice.reason or "user rejected")
+            # The only supported UI edit narrows an already validated plan bundle.
+            # A different action needs a new ToolCall and a fresh authorization.
+            if choice.updated_arguments is not None:
+                updated = deepcopy(dict(choice.updated_arguments))
+                if updated != tool_call.arguments:
+                    selected = updated.get("requested_permissions")
+                    original = tool_call.arguments.get("requested_permissions", [])
+                    if (tool.name != "exit_plan" or set(updated) != {"requested_permissions"}
+                            or not isinstance(selected, list) or not isinstance(original, list)
+                            or len(selected) > len(original) or any(item not in original for item in selected)
+                            or choice.updates):
+                        return PermissionDecision(False, reason="approval changed the requested action")
+                    tool_call.arguments = updated
+            offered = {item.rule for item in request.suggestions}
+            if any(update.rule not in offered for update in choice.updates):
+                return PermissionDecision(False, reason="grant outside the suggested scope")
             try:
                 self._apply_updates(choice.updates)
             except (OSError, ValueError, PermissionPersistenceError) as exc:
                 return PermissionDecision(False, reason=f"permission grant was not applied: {exc}")
-            if choice.updated_arguments is not None:
-                tool_call.arguments = dict(choice.updated_arguments)
-            return PermissionDecision(True, reason=choice.reason or "user confirmed")
-        if choice == "always":
+            return PermissionDecision(True, reason=choice.reason or "user confirmed", updates=choice.updates)
+        if choice == "always" and not self.managed_policy.allow_managed_rules_only:
             self._remember_always(tool, tool_call)
             return PermissionDecision(True, reason="user allowed for this session")
         if choice == "once":

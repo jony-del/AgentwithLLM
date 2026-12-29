@@ -268,7 +268,7 @@ class TeamDeleteTool(SessionAwareMixin, Tool):
     requires_user_interaction = True
 
     async def check_permissions(self, arguments: dict[str, Any], context: PermissionContext) -> PermissionResult:
-        return PermissionResult.ask("deleting team state is permanent", bypass_immune=True, classifier_approvable=False)
+        return PermissionResult.ask("deleting team state is permanent", bypass_immune=True, human_required=True, classifier_approvable=False)
 
     async def run(self, arguments: dict[str, object]) -> ToolResult:
         store = _store(self.name, self.session.team_store)
@@ -353,7 +353,7 @@ class ConfigTool(Tool):
             return PermissionResult.deny("setting is not in the user-writable allowlist")
         return PermissionResult.ask(
             "writing user-level configuration requires confirmation",
-            bypass_immune=True, classifier_approvable=False,
+            bypass_immune=True, human_required=True, classifier_approvable=False,
         )
 
     def _invoke(self, arguments: dict[str, object]) -> ToolResult:

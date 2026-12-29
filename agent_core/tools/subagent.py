@@ -87,19 +87,10 @@ class DispatchAgentTool(SessionAwareMixin, Tool):
                 "plan mode cannot spawn a child with workspace write capability",
                 decision_source=DecisionSource.CENTRAL_SAFETY,
             )
-        allow_rule = context.rules.allow_match(self.name, arguments) if context.rules is not None else None
-        if allow_rule is not None:
-            return PermissionResult.allow(
-                "sub-agent dispatch allowed by rule",
-                decision_source=DecisionSource.RULE,
-                matched_rule=allow_rule,
-            )
-        if self.name in context.session_authorizations.tool_names:
-            return PermissionResult.allow("sub-agent dispatch allowed for this session", decision_source=DecisionSource.RULE)
         if context.mode is PermissionMode.BYPASS:
             return PermissionResult.passthrough("dispatch may be resolved by bypass mode")
         return PermissionResult.ask(
-            "sub-agent dispatch consumes external model capacity and needs review",
+            "sub-agent dispatch consumes external model capacity and needs review", rule_approvable=True,
             classifier_approvable=context.mode is not PermissionMode.PLAN,
             metadata={"preset": preset},
         )

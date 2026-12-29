@@ -104,11 +104,14 @@ class MergeChangeBundleTool(WorkspacePathMixin, SessionAwareMixin, Tool):
             bundle = self._bundle(arguments)
             if bundle.parent_workspace != str(context.workspace.resolve()):
                 return PermissionResult.deny("bundle belongs to another parent workspace")
+            pending = None
             for path in bundle.contents:
                 result = inspect_paths("write_text_file", {"path": path}, context)
-                if result is not None and result.behavior in {PermissionBehavior.ASK, PermissionBehavior.DENY}:
-                    return result
-            return ordinary_write_permission(self.name, arguments, context)
+                if result is not None:
+                    if result.behavior is PermissionBehavior.DENY:
+                        return result
+                    pending = result
+            return pending or ordinary_write_permission(self.name, arguments, context)
         except (ValueError, OSError, KeyError) as exc:
             return PermissionResult.deny(str(exc))
 

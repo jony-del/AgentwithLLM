@@ -52,7 +52,7 @@ class CronCreateTool(_CronTool):
         if arguments.get("persistent"):
             return PermissionResult.ask(
                 "persistent cron creation requires interactive confirmation",
-                bypass_immune=True, classifier_approvable=False,
+                bypass_immune=True, human_required=True, classifier_approvable=False,
             )
         return PermissionResult.allow("session cron is bounded by this agent lifetime")
 
@@ -106,7 +106,7 @@ class CronDeleteTool(_CronTool):
         if job.get("persistent"):
             return PermissionResult.ask(
                 "persistent cron deletion requires interactive confirmation",
-                bypass_immune=True, classifier_approvable=False,
+                bypass_immune=True, human_required=True, classifier_approvable=False,
             )
         return PermissionResult.allow("session cron deletion is local cleanup")
 
@@ -154,7 +154,7 @@ class CronDeliveryRetryTool(_CronTool):
     ) -> PermissionResult:
         return PermissionResult.ask(
             "dead-letter redrive requires explicit confirmation",
-            bypass_immune=True,
+            bypass_immune=True, human_required=True,
             classifier_approvable=False,
         )
 

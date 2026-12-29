@@ -134,6 +134,7 @@ class PermissionRule:
     tool_name: str
     content: str | None = None
     raw: str = ""
+    matches: tuple[tuple[PermissionRuleSource, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +204,8 @@ class PermissionResult:
     classifier_approvable: bool = False
     bypass_immune: bool = False
     suggestions: tuple[PermissionSuggestion, ...] = ()
+    human_required: bool = False
+    rule_approvable: bool = False
 
     @classmethod
     def allow(
@@ -235,6 +238,8 @@ class PermissionResult:
         classifier_approvable: bool = False,
         bypass_immune: bool = False,
         suggestions: tuple[PermissionSuggestion, ...] = (),
+        human_required: bool = False,
+        rule_approvable: bool = False,
     ) -> "PermissionResult":
         return cls(
             PermissionBehavior.ASK,
@@ -246,6 +251,8 @@ class PermissionResult:
             classifier_approvable,
             bypass_immune,
             suggestions,
+            human_required,
+            rule_approvable,
         )
 
     @classmethod

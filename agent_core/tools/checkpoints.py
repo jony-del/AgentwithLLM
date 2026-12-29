@@ -68,10 +68,15 @@ class RollbackCheckpointTool(WorkspacePathMixin, SessionAwareMixin, Tool):
                                 ResourceLock("task", self.session.agent_id, "write")), exclusive=True)
 
     async def check_permissions(self, arguments: dict[str, Any], context: PermissionContext) -> PermissionResult:
+        pending = None
         for path in arguments.get("paths", []):
             result = inspect_paths("write_text_file", {"path": path}, context)
             if result is not None:
-                return result
+                if result.behavior.value == "deny":
+                    return result
+                pending = result
+        if pending is not None:
+            return pending
         if arguments.get("preview", True):
             return PermissionResult.allow("checkpoint restore preview is read-only")
         return PermissionResult.ask("restoring checkpoint paths overwrites current source; review the preview",

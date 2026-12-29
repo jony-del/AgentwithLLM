@@ -36,20 +36,11 @@ def _team_side_effect_permission(
     context: PermissionContext,
     reason: str,
 ) -> PermissionResult:
-    allow_rule = context.rules.allow_match(tool_name, arguments) if context.rules is not None else None
-    if allow_rule is not None:
-        return PermissionResult.allow(
-            "team action allowed by rule",
-            decision_source=DecisionSource.RULE,
-            matched_rule=allow_rule,
-        )
-    if tool_name in context.session_authorizations.tool_names:
-        return PermissionResult.allow("team action allowed for this session", decision_source=DecisionSource.RULE)
     if context.mode is PermissionMode.BYPASS:
         return PermissionResult.passthrough(reason)
     return PermissionResult.ask(
         reason,
-        classifier_approvable=context.mode is not PermissionMode.PLAN,
+        classifier_approvable=context.mode is not PermissionMode.PLAN, rule_approvable=True,
     )
 
 

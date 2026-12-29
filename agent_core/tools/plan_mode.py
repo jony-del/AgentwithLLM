@@ -173,17 +173,18 @@ class ExitPlanTool(SessionAwareMixin, Tool):
         grant = self.session.permission_grant_setter
         if requested and grant is None:
             return ToolResult(self.name, "Session permission grants are unavailable.", ok=False)
-        try:
-            for rule in requested:
-                assert grant is not None
-                grant(rule)
-        except (OSError, ValueError) as exc:
-            return ToolResult(self.name, f"Session permission grant failed: {exc}", ok=False)
         setter = self.session.permission_mode_setter
         if setter is None:
             return ToolResult(self.name, "Permission mode switching is unavailable.", ok=False)
         path = state.artifact_path
-        setter(previous, source="exit_plan")
+        try:
+            # The setter can reject a now-forbidden mode. Never grant before it succeeds.
+            setter(previous, source="exit_plan")
+            for rule in requested:
+                assert grant is not None
+                grant(rule)
+        except (OSError, ValueError) as exc:
+            return ToolResult(self.name, f"Plan exit failed: {exc}", ok=False)
         return ToolResult(
             self.name,
             f"Plan approved; restored permission mode {previous}.\n\n## Approved Plan\n{plan}",

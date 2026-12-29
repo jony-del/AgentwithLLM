@@ -168,7 +168,7 @@ class CapabilityActivateTool(SessionAwareMixin, Tool):
                 return PermissionResult.ask(
                     "activation plan requires direct host approval",
                     metadata={"plan_id": str(arguments.get("plan_id", ""))},
-                    bypass_immune=True,
+                    bypass_immune=True, human_required=True,
                 )
         else:
             allowed, reason = manager.authorization(

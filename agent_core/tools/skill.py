@@ -62,17 +62,8 @@ class SkillTool(SessionAwareMixin, Tool):
         )
         if pure_prompt:
             return PermissionResult.allow("pure inline prompt skill has no additional capability")
-        allow_rule = context.rules.allow_match(self.name, arguments) if context.rules is not None else None
-        if allow_rule is not None:
-            return PermissionResult.allow(
-                "privileged skill allowed by rule",
-                decision_source=DecisionSource.RULE,
-                matched_rule=allow_rule,
-            )
-        if self.name in context.session_authorizations.tool_names:
-            return PermissionResult.allow("privileged skill allowed for this session", decision_source=DecisionSource.RULE)
         return PermissionResult.ask(
-            "skill declares a fork, programmatic hook, or additional tool capability",
+            "skill declares a fork, programmatic hook, or additional tool capability", rule_approvable=True,
             metadata={
                 "skill": skill.name,
                 "context": skill.context.value,

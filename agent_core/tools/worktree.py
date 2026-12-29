@@ -52,7 +52,7 @@ class ExitWorktreeTool(SessionAwareMixin, Tool):
         if str(arguments.get("action", "keep")) == "remove" or arguments.get("discard_changes"):
             return PermissionResult.ask(
                 "removing a worktree or discarding changes requires interactive confirmation",
-                bypass_immune=True, classifier_approvable=False,
+                bypass_immune=True, human_required=True, classifier_approvable=False,
             )
         return PermissionResult.allow("keeping a worktree preserves all work")
 
