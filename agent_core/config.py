@@ -609,6 +609,7 @@ def resolve_compression_config(config_file: str | Path = "agent.toml") -> "Compr
         config.summary_input_max_chars, int(config.summary_total_input_max_chars)
     )
     config.summary_max_chunks = max(1, min(32, int(config.summary_max_chunks)))
+    config.summary_map_concurrency = min(4, max(1, int(config.summary_map_concurrency)))
     config.summary_map_output_tokens = max(1, int(config.summary_map_output_tokens))
     config.summary_total_output_tokens = max(
         config.summary_map_output_tokens, int(config.summary_total_output_tokens)

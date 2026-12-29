@@ -19,6 +19,7 @@ class VerifierWorkspace:
         self.path = None
         self.key = None
         self.file_metadata = {}
+        self.expected_dirs: set[str] = set()
 
     def _discard(self):
         if self.directory is not None:
@@ -26,6 +27,7 @@ class VerifierWorkspace:
             self.directory.cleanup()
         self.directory = self.path = self.key = None
         self.file_metadata = {}
+        self.expected_dirs.clear()
 
     def _metadata(self, current):
         assert self.path is not None
@@ -35,6 +37,7 @@ class VerifierWorkspace:
             check_cancelled()
             info = disk_path(tree.path(raw)).lstat()
             metadata[raw] = (info.st_mode, info.st_size)
+            self.expected_dirs.update(str(p) for p in PurePosixPath(raw).parents)
         tree.validate()
         return metadata
 
@@ -43,7 +46,7 @@ class VerifierWorkspace:
             return False
         try:
             tree = SourceTreePaths(self.path)
-            expected_dirs = {str(p) for raw in current.files for p in PurePosixPath(raw).parents}
+            expected_dirs = self.expected_dirs
             pending = [self.path]
             seen = set()
             while pending:

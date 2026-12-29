@@ -389,6 +389,7 @@ summary_input_max_chars = 16000 # hard cap on the prefix fed to the summary call
 summary_total_input_max_chars = 64000 # total chronological coverage budget
 summary_max_chunks = 4          # map chunks, split only at tool-round boundaries
 summary_map_output_tokens = 2048
+summary_map_concurrency = 1 # 1-4 independent map summaries within the same token budget
 summary_total_output_tokens = 20000
 summary_output_max_chars = 16000
 track_b_max_chars = 16000
@@ -686,6 +687,7 @@ native_backend = "auto"                # Windows only: "job" opts into Job Objec
 windows_low_integrity = false          # with native_backend="job": drop children to Low
                                        #   integrity so writes outside the labeled workspace
                                        #   are denied (workspace gets an icacls Low label).
+isolated_checks = false # opt in only with a prepared offline container and no extra mounts
 auto_allow_command_if_sandboxed = false # skip the permission prompt when a command WILL be
                                        #   sandboxed. Default false (decision D4): the sandbox
                                        #   is one layer, not a substitute for confirmation.

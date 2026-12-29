@@ -563,6 +563,7 @@ class TurnExecutionJournal:
             self._requests.put((state, _redact_recovery_payload(payload), None, []))
 
     def _writer_loop(self) -> None:
+        failure: Exception | None = None
         handle: Any = None
         while True:
             request = self._requests.get()
@@ -570,36 +571,57 @@ class TurnExecutionJournal:
                 if handle is not None:
                     handle.close()
                 return
-            state, payload, ack, errors = request
-            record: dict[str, Any] = {
-                **payload,
-                "v": self._schema_version,
-                "turn_id": self.turn_id,
-                "sequence": self._sequence,
-                "state": state,
-                "ts": time.time(),
-                "pid": os.getpid(),
-                "process_token": _PROCESS_TOKEN,
-                "owner": {
-                    "project_id": self.storage.project_id,
-                    "session_id": self.storage.session_id,
-                    "run_id": self.storage.run_id,
-                    "workspace": str(self.storage.workspace),
-                    "nonce": self.nonce,
-                },
-                "previous_checksum": self._previous_checksum,
-            }
-            canonical = json.dumps(
-                record,
-                ensure_ascii=False,
-                sort_keys=True,
-                separators=(",", ":"),
-                default=str,
-            )
-            checksum = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-            record["checksum"] = checksum
-            line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
+            # Drain only records already queued. A required transition ends
+            # the group immediately, so acknowledgements never wait for a timer.
+            batch = [request]
+            stopping = False
+            while len(batch) < 32 and batch[-1][2] is None:
+                try:
+                    following = self._requests.get_nowait()
+                except queue.Empty:
+                    break
+                if following is None:
+                    stopping = True
+                    break
+                batch.append(following)
             try:
+                if failure is not None:
+                    raise JournalWriteError("previous journal write failed") from failure
+                sequence = self._sequence
+                previous = self._previous_checksum
+                lines: list[str] = []
+                for state, payload, _, _errors in batch:
+                    record: dict[str, Any] = {
+                        **payload,
+                        "v": self._schema_version,
+                        "turn_id": self.turn_id,
+                        "sequence": sequence,
+                        "state": state,
+                        "ts": time.time(),
+                        "pid": os.getpid(),
+                        "process_token": _PROCESS_TOKEN,
+                        "owner": {
+                            "project_id": self.storage.project_id,
+                            "session_id": self.storage.session_id,
+                            "run_id": self.storage.run_id,
+                            "workspace": str(self.storage.workspace),
+                            "nonce": self.nonce,
+                        },
+                        "previous_checksum": previous,
+                    }
+                    canonical = json.dumps(
+                        record,
+                        ensure_ascii=False,
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        default=str,
+                    )
+                    checksum = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+                    record["checksum"] = checksum
+                    line = json.dumps(record, ensure_ascii=False, default=str) + "\n"
+                    lines.append(line)
+                    sequence += 1
+                    previous = checksum
                 if handle is None:
                     handle = _open_state(self.storage, self.path, "a")
                     opened = os.fstat(handle.fileno())
@@ -610,16 +632,24 @@ class TurnExecutionJournal:
                 info = os.fstat(handle.fileno())
                 if info.st_nlink != 1 or (info.st_dev, info.st_ino) != identity(self.path):
                     raise JournalWriteError("journal file was replaced or hard linked")
-                handle.write(line)
+                handle.writelines(lines)
                 handle.flush()
                 os.fsync(handle.fileno())
-                self._sequence += 1
-                self._previous_checksum = checksum
-            except (OSError, JournalWriteError) as exc:
-                errors.append(exc)
+                self._sequence = sequence
+                self._previous_checksum = previous
+            except Exception as exc:
+                if failure is None:
+                    failure = exc
+                for _, _, _, errors in batch:
+                    errors.append(exc)
             finally:
-                if ack is not None:
-                    ack.set()
+                for _, _, ack, _ in batch:
+                    if ack is not None:
+                        ack.set()
+            if stopping:
+                if handle is not None:
+                    handle.close()
+                return
 
     def close(self) -> None:
         if self._closed:

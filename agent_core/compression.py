@@ -462,6 +462,7 @@ class CompressionConfig:
     summary_total_input_max_chars: int = 64000
     summary_max_chunks: int = 4
     summary_map_output_tokens: int = 2048
+    summary_map_concurrency: int = 1
     summary_total_output_tokens: int = 20000
     summary_output_max_chars: int = 16000
     track_b_max_chars: int = 16000
@@ -1001,6 +1002,7 @@ class CompressionPipeline:
             max(1, self.config.compact_summary_start_tokens),
             max(1, total_output // 2),
         )
+        jobs: list[tuple[list[Message], int]] = []
         for chunk in chunks:
             available = total_output - spent_output - synthesis_reserve
             budget = min(
@@ -1017,8 +1019,11 @@ class CompressionPipeline:
                 int(str(metadata["output_budget_tokens"])) + budget
             )
             spent_output += budget
+            jobs.append((chunk, budget))
+
+        async def summarize_chunk(chunk: list[Message], budget: int) -> str:
             try:
-                render_stats = {}
+                render_stats: dict[str, Any] = {}
                 request = self._with_render_stats(chunk, render_stats)
                 value = await summarizer(self._with_summary_budget(request, budget))
                 self._record_render_stats(metadata, render_stats)
@@ -1032,7 +1037,16 @@ class CompressionPipeline:
                 value,
                 max(256, self.config.summary_input_max_chars // max(1, len(chunks))),
             )
-            map_summaries.append(value)
+            return value
+
+        width = max(1, min(4, self.config.summary_map_concurrency))
+        for start in range(0, len(jobs), width):
+            if width == 1:
+                map_summaries.append(await summarize_chunk(*jobs[start]))
+                continue
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(summarize_chunk(*job)) for job in jobs[start:start + width]]
+            map_summaries.extend(task.result() for task in tasks)
         if not map_summaries:
             raise ValueError("summary token budget exhausted")
         synthesis_budget = total_output - spent_output

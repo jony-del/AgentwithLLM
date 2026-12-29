@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agent_core.codeintel.config import CodeIntelConfig
 from agent_core.codeintel.models import ChangeSet, SearchRequest
 from agent_core.codeintel.service import CodeIntelligenceService
-import agent_core.codeintel.indexer as indexer
+import agent_core.codeintel.backends as backends
 from provenance import provenance
 
 
@@ -48,9 +48,9 @@ async def benchmark(base: Path, files: int, lines: int, samples: int) -> dict:
         body = [f"def {name}():", *[f"    value_{i} = {number + i}" for i in range(lines - 2)],
                 f"    return value_{lines - 3}"]
         (root / f"f{number:06d}.py").write_text("\n".join(body) + "\n", encoding="utf-8")
-    config = CodeIntelConfig(maintain=False, watch=False)
+    config = CodeIntelConfig(maintain=False, watch=False, build_workers=1)
     service = CodeIntelligenceService(root, config, database=base / "index" / "code.sqlite3")
-    original = indexer.python_structure
+    original = backends.python_structure
     count = 0
     guard = threading.Lock()
 
@@ -73,7 +73,7 @@ async def benchmark(base: Path, files: int, lines: int, samples: int) -> dict:
         page = await service.search(SearchRequest("stable_probe_symbol", kind="symbol"))
         assert [(hit.path, hit.start_line) for hit in page.hits] == [("f000000.py", 1)], page.to_dict()
 
-    indexer.python_structure = counted
+    backends.python_structure = counted
     try:
         start = time.perf_counter()
         slices = await drain()
@@ -83,6 +83,8 @@ async def benchmark(base: Path, files: int, lines: int, samples: int) -> dict:
         before, start = count, time.perf_counter()
         slices = await drain(audit=True)
         audit = {"seconds": time.perf_counter() - start, "ast_parse_count": count - before, "slices": slices}
+        if count < files:
+            raise RuntimeError("AST counter missed initial Python indexing work")
         mark("audit")
         await truth()
         increment_times, increment_counts, increment_slices = [], [], []
@@ -138,11 +140,11 @@ async def benchmark(base: Path, files: int, lines: int, samples: int) -> dict:
                 "limitations": ["synthetic Python-only workload; no LLM, network or real coding-task execution",
                     "P95 uses nearest-rank; sample count is explicit; OS and SQLite caches are not flushed",
                     "concurrency overlap describes async operation lifetimes, not simultaneous CPU execution",
-                    "AST calls are counted by temporarily wrapping indexer.python_structure, then restoring it",
+                    "Single-worker build so AST instrumentation covers every call to backends.python_structure",
                     "query truth checks one unchanged file and current source locations, not corpus-wide Recall@K",
                     "peak_memory_bytes is tracemalloc Python allocation per phase, not process RSS"]}
     finally:
-        indexer.python_structure = original
+        backends.python_structure = original
         await service.close()
 
 

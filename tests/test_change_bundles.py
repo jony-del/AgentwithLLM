@@ -164,3 +164,32 @@ def test_bundle_invalid_id_cannot_escape_private_store(tmp_path):
     store = BundleStore(JournalStorage.local(tmp_path / "state"))
     with pytest.raises(ValueError):
         store.load("../other")
+
+
+@pytest.mark.parametrize("narrow", [True, False])
+async def test_scheduler_uses_parent_policy_and_invalidates_evidence(tmp_path, narrow):
+    from agent_core.background_tasks import AgentTaskOutcome
+    from agent_core.task_runtime import PlanStep, TaskContract, TaskRun
+    from agent_core.tools.task_control import ExecutePlanTool
+
+    parent, _, _, bundle, executor = _bundle(tmp_path)
+    session = executor.registry.get("merge_change_bundle").session
+    session.task_scheduler_mode = "auto"
+    session.scheduler_executor = executor
+    task = TaskRun(TaskContract("edit", allowed_paths=("f.py",) if narrow else ()),
+                   capture_revision(parent), plan=[PlanStep("a", "change")])
+    session.task_run = task
+    executor.permissions.task_provider = lambda: task
+
+    async def spawn(*args):
+        return AgentTaskOutcome("ok", metadata={"worktree": {"bundle_id": bundle.id}})
+
+    session.subagent_result_factory = spawn
+    result = await ExecutePlanTool(session).run({"mode": "auto"})
+    report = result.metadata["task_scheduler"]
+    if narrow:
+        assert report["blocked"] == ["a"]
+        assert capture_revision(parent).digest == task.baseline.digest
+    else:
+        assert report["completed"] == ["a"]
+        assert task.mutation_seen and (parent / "new.py").exists()

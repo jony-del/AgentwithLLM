@@ -4983,6 +4983,7 @@ class ReActAgent:
                 await store.set_member_state(team_id, name, resident=True, released=False)
             except Exception:  # noqa: BLE001 - residency state is observability, not control
                 logger.debug("teammate resident flag failed", exc_info=True)
+        inbox_event = store.inbox_event(team_id, name) if isinstance(store, TeamStore) else None
         delay = 1.0
         turns = 0
         released = False
@@ -4991,6 +4992,8 @@ class ReActAgent:
                 if self._active_deadline is not None and time.monotonic() >= self._active_deadline:
                     break
                 messages: list[dict[str, Any]] = []
+                if inbox_event is not None:
+                    inbox_event.clear()
                 if store is not None:
                     try:
                         if await store.is_released(team_id, name):
@@ -5017,9 +5020,17 @@ class ReActAgent:
                     history = result.messages
                     turns += 1
                     continue
-                await asyncio.sleep(delay)
+                if inbox_event is None:
+                    await asyncio.sleep(delay)
+                else:
+                    try:
+                        await asyncio.wait_for(inbox_event.wait(), timeout=delay)
+                    except TimeoutError:
+                        pass
                 delay = min(30.0, delay * 2)
         finally:
+            if isinstance(store, TeamStore):
+                store.forget_inbox(team_id, name)
             if store is not None:
                 try:
                     await store.set_member_state(team_id, name, resident=False)

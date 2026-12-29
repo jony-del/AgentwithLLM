@@ -92,6 +92,19 @@ class TeamStore:
 
     def __init__(self, root: str | Path = Path("runs") / "teams") -> None:
         self.root = Path(root)
+        self._notifications: dict[tuple[str, str], asyncio.Event] = {}
+
+    def inbox_event(self, team_id: str, member: str) -> asyncio.Event:
+        """Subscribe before reading durable state to avoid a lost wakeup."""
+        return self._notifications.setdefault((team_id, member), asyncio.Event())
+
+    def forget_inbox(self, team_id: str, member: str) -> None:
+        self._notifications.pop((team_id, member), None)
+
+    def _notify(self, team_id: str, member: str) -> None:
+        event = self._notifications.get((team_id, member))
+        if event is not None:
+            event.set()
 
     # --- public operations (async) ------------------------------------------
     # Each call offloads its blocking implementation (FileLock + JSON file IO) to
@@ -152,7 +165,9 @@ class TeamStore:
         def call() -> dict[str, Any]:
             return self._send_message_sync(team_id, from_name, to, content, task_id=task_id, kind=kind)
 
-        return await asyncio.to_thread(call)
+        result = await asyncio.to_thread(call)
+        self._notify(team_id, to)
+        return result
 
     async def read_inbox(self, team_id: str, agent_name: str, *, unread_only: bool = True) -> list[dict[str, Any]]:
         def call() -> list[dict[str, Any]]:
@@ -170,7 +185,9 @@ class TeamStore:
         def call() -> dict[str, Any]:
             return self._set_member_state_sync(team_id, name, **fields)
 
-        return await asyncio.to_thread(call)
+        result = await asyncio.to_thread(call)
+        self._notify(team_id, name)
+        return result
 
     async def member_state(self, team_id: str, name: str) -> dict[str, Any]:
         return await asyncio.to_thread(self._member_state_sync, team_id, name)
