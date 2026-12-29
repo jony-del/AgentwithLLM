@@ -4,7 +4,7 @@ import logging
 import time
 from typing import Callable, Any
 
-from agent_core.codeintel.backends import language, module, python_structure, manifest_dependencies
+from agent_core.codeintel.backends import language, module, structure, manifest_dependencies
 from agent_core.codeintel.budget import BudgetExceeded, QueryBudget
 from agent_core.codeintel.models import StaleEvidence
 from agent_core.codeintel.modules import resolve_module, update_boundary, update_package_links
@@ -13,6 +13,82 @@ from agent_core.codeintel.snapshots import BudgetError, contained, read_snapshot
 from agent_core.codeintel.store import CodeStore
 
 logger = logging.getLogger(__name__)
+
+
+def _apply_deleted(db: Any, store: CodeStore, raw: str) -> None:
+    """Purge one vanished/excluded file's facts (update_pending's delete branch)."""
+    row = db.execute("SELECT id FROM files WHERE path=?", (raw,)).fetchone()
+    if row and store.get(db, "fts") == "1":
+        db.execute("DELETE FROM text_fts WHERE rowid=?", (row[0],))
+    update_package_links(db, raw, "")
+    update_boundary(db, raw, "", "")
+    db.execute("DELETE FROM files WHERE path=?", (raw,))
+    db.execute("DELETE FROM pending WHERE path=?", (raw,))
+    db.execute("DELETE FROM embedding_pending WHERE path=?", (raw,))
+    store.bump(db)
+
+
+def _apply_audit(db: Any, store: CodeStore, raw: str, size: int, mtime_ns: int) -> None:
+    """Refresh stat metadata for a hash-unchanged audit hit (no re-parse)."""
+    db.execute("UPDATE files SET size=?,mtime_ns=? WHERE path=?", (size, mtime_ns, raw))
+    db.execute("DELETE FROM pending WHERE path=?", (raw,))
+    store.bump(db)
+
+
+def _apply_facts(
+    db: Any,
+    store: CodeStore,
+    *,
+    raw: str,
+    text: str,
+    digest: str,
+    state: str,
+    diagnostic: str,
+    size: int,
+    mtime_ns: int,
+    symbols: list[tuple[str, str, str, int, int]],
+    edges: list[tuple[str, str, str, int, str]],
+    fts_max_bytes: int = 0,
+) -> None:
+    """Publish one file's facts atomically (update_pending's write branch).
+
+    Shared verbatim by the serial drain and the parallel build wave so both
+    produce byte-identical index content. ``fts_max_bytes`` (>0) skips the FTS
+    copy for oversized files — their symbols/edges are still indexed, and the
+    diagnostic marks the text as symbol-only for coverage reporting.
+    """
+    update_boundary(db, raw, text, digest)
+    update_package_links(db, raw, text)
+    epoch = int(store.get(db, "scan_epoch"))
+    db.execute("""INSERT INTO files(path,language,module,size,mtime_ns,seen) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(path) DO NOTHING""", (raw, language(raw), module(raw),
+        size, mtime_ns, epoch))
+    row = db.execute("SELECT id,hash FROM files WHERE path=?", (raw,)).fetchone()
+    file_id = row[0]
+    db.execute("DELETE FROM symbols WHERE file_id=?", (file_id,))
+    db.execute("DELETE FROM edges WHERE file_id=?", (file_id,))
+    fts_text = text
+    if fts_max_bytes > 0 and text and len(text.encode("utf-8")) > fts_max_bytes:
+        fts_text = ""
+        if not diagnostic:
+            diagnostic = "fts_skipped_large_file"
+    if store.get(db, "fts") == "1":
+        db.execute("DELETE FROM text_fts WHERE rowid=?", (file_id,))
+        if fts_text:
+            db.execute("INSERT INTO text_fts(rowid,text) VALUES(?,?)", (file_id, fts_text))
+    db.executemany("INSERT INTO symbols VALUES(?,?,?,?,?,?)",
+                   ((file_id, name, qualified, kind, line, end_line)
+                    for name, qualified, kind, line, end_line in symbols))
+    db.executemany("INSERT INTO edges VALUES(?,?,?,?,?,?)",
+                   ((file_id, source, target, kind, line, precision)
+                    for source, target, kind, line, precision in edges))
+    db.execute("""UPDATE files SET hash=?,revision=revision+1,state=?,diagnostic=?,size=?,mtime_ns=?,module=? WHERE id=?""",
+               (digest, state, diagnostic, size, mtime_ns, resolve_module(db, raw), file_id))
+    if state in {"ready", "text_only"}:
+        # Cheap one-row marker; the optional semantic drain consumes it when enabled.
+        db.execute("INSERT OR REPLACE INTO embedding_pending(path) VALUES(?)", (raw,))
+    db.execute("DELETE FROM pending WHERE path=?", (raw,))
+    store.bump(db)
 
 
 def update_pending(store: CodeStore, budget: QueryBudget, allowed: Callable[[str], bool] | None = None,
@@ -60,9 +136,7 @@ def update_pending(store: CodeStore, budget: QueryBudget, allowed: Callable[[str
                     current = db.execute("SELECT reason FROM pending WHERE path=?", (raw,)).fetchone()
                     if current is None or current[0] != item[1]:
                         return False
-                    db.execute("UPDATE files SET size=?,mtime_ns=? WHERE path=?", (stat.st_size, stat.st_mtime_ns, raw))
-                    db.execute("DELETE FROM pending WHERE path=?", (raw,))
-                    store.bump(db)
+                    _apply_audit(db, store, raw, stat.st_size, stat.st_mtime_ns)
                 processed += 1
                 if metrics is not None:
                     metrics["processed_files"] += 1
@@ -73,9 +147,10 @@ def update_pending(store: CodeStore, budget: QueryBudget, allowed: Callable[[str
             if b"\x00" in content[:8192]:
                 raise BudgetError("binary")
             text = content.decode("utf-8")
-            if language(raw) == "python":
-                # ast.parse does not execute repository code.
-                symbols, edges = python_structure(text)
+            parsed = structure(raw, text)
+            if parsed is not None:
+                # AST/tree-sitter extraction never executes repository code.
+                symbols, edges = parsed
             else:
                 try:
                     edges = manifest_dependencies(raw, text)
@@ -90,14 +165,7 @@ def update_pending(store: CodeStore, budget: QueryBudget, allowed: Callable[[str
                 current = db.execute("SELECT reason FROM pending WHERE path=?", (raw,)).fetchone()
                 if current is None or current[0] != item[1]:
                     return False
-                row = db.execute("SELECT id FROM files WHERE path=?", (raw,)).fetchone()
-                if row and store.get(db, "fts") == "1":
-                    db.execute("DELETE FROM text_fts WHERE rowid=?", (row[0],))
-                update_package_links(db, raw, "")
-                update_boundary(db, raw, "", "")
-                db.execute("DELETE FROM files WHERE path=?", (raw,))
-                db.execute("DELETE FROM pending WHERE path=?", (raw,))
-                store.bump(db)
+                _apply_deleted(db, store, raw)
             processed += 1
             if metrics is not None:
                 metrics["processed_files"] += 1
@@ -130,30 +198,118 @@ def update_pending(store: CodeStore, budget: QueryBudget, allowed: Callable[[str
             if current is None or current[0] != item[1]:
                 # Another producer reported a newer revision while this file was parsed.
                 return False
-            update_boundary(db, raw, text, digest)
-            update_package_links(db, raw, text)
-            epoch = int(store.get(db, "scan_epoch"))
-            db.execute("""INSERT INTO files(path,language,module,size,mtime_ns,seen) VALUES(?,?,?,?,?,?)
-                ON CONFLICT(path) DO NOTHING""", (raw, language(raw), module(raw),
-                stat.st_size if stat else 0, stat.st_mtime_ns if stat else 0, epoch))
-            row = db.execute("SELECT id,hash FROM files WHERE path=?", (raw,)).fetchone()
-            file_id = row[0]
-            db.execute("DELETE FROM symbols WHERE file_id=?", (file_id,))
-            db.execute("DELETE FROM edges WHERE file_id=?", (file_id,))
-            if store.get(db, "fts") == "1":
-                db.execute("DELETE FROM text_fts WHERE rowid=?", (file_id,))
-                if text:
-                    db.execute("INSERT INTO text_fts(rowid,text) VALUES(?,?)", (file_id, text))
-            db.executemany("INSERT INTO symbols VALUES(?,?,?,?,?,?)", ((file_id, s["name"], s["qualified"], s["kind"],
-                              s["line"], s["end_line"]) for s in symbols))
-            db.executemany("INSERT INTO edges VALUES(?,?,?,?,?,?)", ((file_id, e["source"], e["target"], e["kind"],
-                              e["line"], e["precision"]) for e in edges))
-            db.execute("""UPDATE files SET hash=?,revision=revision+1,state=?,diagnostic=?,size=?,mtime_ns=?,module=? WHERE id=?""",
-                       (digest, state, diagnostic, stat.st_size if stat else 0, stat.st_mtime_ns if stat else 0, resolve_module(db, raw), file_id))
-            db.execute("DELETE FROM pending WHERE path=?", (raw,))
-            store.bump(db)
+            _apply_facts(
+                db,
+                store,
+                raw=raw,
+                text=text,
+                digest=digest,
+                state=state,
+                diagnostic=diagnostic,
+                size=stat.st_size if stat else 0,
+                mtime_ns=stat.st_mtime_ns if stat else 0,
+                fts_max_bytes=int(getattr(budget.config, "fts_max_file_bytes", 0)),
+                symbols=[(s["name"], s["qualified"], s["kind"], s["line"], s["end_line"]) for s in symbols],
+                edges=[(e["source"], e["target"], e["kind"], e["line"], e["precision"]) for e in edges],
+            )
         processed += 1
         if metrics is not None:
             metrics["processed_files"] += 1
         if chunk is not None and processed >= chunk:
             return True
+
+
+def update_pending_parallel(
+    store: CodeStore,
+    budget: QueryBudget,
+    allowed: Callable[[str], bool] | None = None,
+    *,
+    chunk: int,
+    workers: int,
+    executor: Any,
+    metrics: dict[str, int] | None = None,
+    until: float | None = None,
+) -> bool:
+    """Drain one wave of the pending queue with a parse process pool.
+
+    The pool handles the read/parse half (CPU-bound, GIL-free across processes);
+    this parent stays the single SQLite writer and replays results through the
+    same ``_apply_*`` helpers as the serial drain, so both paths publish
+    byte-identical facts. Returns True when the wave was filled (more queued work
+    is likely), False when the queue drained or a concurrent producer bumped it.
+    """
+    from agent_core.codeintel.build_worker import FileFacts, parse_batch
+
+    with store.connect() as db:
+        if store.get(db, "parser_fingerprint") != store.parser_fingerprint:
+            raise RuntimeError("code parser changed; reopen the index service")
+        rows = db.execute("""SELECT p.path,p.reason,f.hash,f.state FROM pending p
+            LEFT JOIN files f ON f.path=p.path ORDER BY p.rowid LIMIT ?""", (chunk,)).fetchall()
+    if not rows:
+        return False
+    items: list[tuple[str, str, str, str]] = []
+    pre_filtered: list[FileFacts] = []
+    for path_raw, reason, known_hash, known_state in rows:
+        raw = str(path_raw)
+        if allowed is not None and not allowed(raw):
+            pre_filtered.append(
+                FileFacts(raw=raw, reason=str(reason), outcome="skipped", diagnostic="permission_filtered")
+            )
+            continue
+        items.append((raw, str(reason), str(known_hash or ""), str(known_state or "")))
+    if until is not None and time.monotonic() >= until:
+        raise BudgetExceeded("maintenance_slice")
+    # Round-robin split keeps large files from clustering in one worker.
+    lanes = max(1, min(workers, len(items)))
+    jobs = [
+        (str(store.root), items[lane::lanes], budget.config.max_file_bytes, tuple(budget.config.exclude_paths))
+        for lane in range(lanes)
+        if items[lane::lanes]
+    ]
+    results: list[FileFacts] = list(pre_filtered)
+    interrupted = False
+    # Pool failures (spawn error, dead worker) propagate to the service wrapper,
+    # which flips a sticky serial-fallback flag. Nothing is written yet at that
+    # point, so unwritten files simply stay pending.
+    for batch in executor.map(parse_batch, jobs):
+        results.extend(batch)
+    processed = 0
+    with store.connect() as db:
+        if store.get(db, "parser_fingerprint") != store.parser_fingerprint:
+            raise RuntimeError("code parser changed during extraction; reopen the index service")
+        for facts in results:
+            if facts.outcome == "stale":
+                continue  # content moved mid-parse; keep queued like the serial path
+            current = db.execute("SELECT reason FROM pending WHERE path=?", (facts.raw,)).fetchone()
+            if current is None or current[0] != facts.reason:
+                # Another producer reported a newer revision while the wave parsed.
+                interrupted = True
+                continue
+            if facts.outcome == "deleted":
+                _apply_deleted(db, store, facts.raw)
+            elif facts.outcome == "audit_unchanged":
+                _apply_audit(db, store, facts.raw, facts.size, facts.mtime_ns)
+                if metrics is not None:
+                    metrics["unchanged_files"] += 1
+            else:
+                budget.consume(files=1, bytes=len(facts.text.encode("utf-8")))
+                _apply_facts(
+                    db,
+                    store,
+                    raw=facts.raw,
+                    text=facts.text,
+                    digest=facts.digest,
+                    state=facts.outcome,
+                    diagnostic=facts.diagnostic,
+                    size=facts.size,
+                    mtime_ns=facts.mtime_ns,
+                    fts_max_bytes=int(getattr(budget.config, "fts_max_file_bytes", 0)),
+                    symbols=facts.symbols,
+                    edges=facts.edges,
+                )
+            processed += 1
+            if metrics is not None:
+                metrics["processed_files"] += 1
+    if interrupted:
+        return False
+    return len(rows) >= chunk

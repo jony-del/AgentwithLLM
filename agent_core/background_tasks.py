@@ -85,6 +85,11 @@ class BackgroundTaskManager:
                                       metadata=dict(raw.get("metadata", {})), notified=bool(raw.get("notified")))
                 if task.state in _ACTIVE:
                     task.state, task.notified = "lost", False
+                    # Agent/teammate tasks carrying their spawn arguments can be
+                    # re-driven after a host crash; shell tasks keep lost-only
+                    # semantics (their logs remain the partial result).
+                    if task.kind in {"agent", "teammate"} and isinstance(task.metadata.get("spawn_args"), list):
+                        task.metadata["resumable"] = True
                 task.done.set()
                 self.records[task.id] = task
             self.events = list(saved.get("events", []))
@@ -290,6 +295,39 @@ class BackgroundTaskManager:
         await asyncio.sleep(0)
         self._touch()
         return task
+
+    async def resume_lost(self, task_id: str, spawn: Callable[..., Awaitable[Any]], *,
+                          note_prefix: str = "") -> BackgroundTask:
+        """Re-spawn a lost agent/teammate task with its recorded spawn arguments.
+
+        The new task runs under the current execution scope as a fresh background
+        record linked by ``resumed_from``; the old record stays ``lost`` with a
+        ``resumed_by`` pointer. ``note_prefix`` is prepended to an agent task's
+        recorded task text so the new instance knows it continues crashed work.
+        """
+        old = self.get(task_id)
+        if old.state != "lost":
+            raise ValueError(f"background task {task_id} is not lost (state={old.state})")
+        args = old.metadata.get("spawn_args")
+        if not isinstance(args, list) or not args:
+            raise ValueError(f"background task {task_id} has no recorded spawn arguments")
+        if old.kind == "agent" and note_prefix:
+            args = [note_prefix + str(args[0]), *args[1:]]
+
+        async def operation() -> AgentTaskOutcome | str:
+            outcome = await spawn(*args)
+            return outcome
+
+        record = await self.start_agent(
+            old.kind,
+            f"resumed:{old.id} {old.description}"[:200],
+            operation,
+            background=True,
+            metadata={"resumed_from": old.id, "spawn_kind": old.kind},
+        )
+        old.metadata["resumed_by"] = record.id
+        await self.save()
+        return record
 
     async def await_agent(self, task: BackgroundTask, callback: Callable[[], bool] | None) -> bool:
         """Return True when released to background, False when the operation finishes."""

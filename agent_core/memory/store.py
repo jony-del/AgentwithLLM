@@ -232,8 +232,11 @@ class RepositoryMemoryStore:
         return await asyncio.to_thread(self.repository.forget, record_id)
 
     async def touch(self, record_id: str, *, flush: bool = True) -> None:
-        # Recall is session-local: a possibly mistaken hit must not rewrite durable memory.
-        del record_id, flush
+        del flush
+        # Recall-driven access signal for the forgetting curve. The retriever
+        # throttles to one durable write per memory per session, so a burst of
+        # mistaken hits cannot churn the authoritative files.
+        await asyncio.to_thread(self.repository.touch, [record_id])
 
     async def replace_all(self, records: list[MemoryRecord], *, flush: bool = True) -> None:
         del flush

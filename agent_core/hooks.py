@@ -231,6 +231,13 @@ class HookEvent(str, Enum):
     POST_TOOL_USE_FAILURE = "PostToolUseFailure"
     # Control-path event (R1): programmatic approval of an "ask" permission decision.
     PERMISSION_REQUEST = "PermissionRequest"
+    # Additional observational events (wired in v2): awaited, fail-open.
+    NOTIFICATION = "Notification"
+    TASK_CREATED = "TaskCreated"
+    TASK_COMPLETED = "TaskCompleted"
+    FILE_CHANGED = "FileChanged"
+    WORKTREE_CREATE = "WorktreeCreate"
+    WORKTREE_REMOVE = "WorktreeRemove"
 
 
 @dataclass(slots=True)
@@ -359,6 +366,36 @@ class SubagentStopHook(Protocol):
         ...
 
 
+class NotificationHook(Protocol):
+    async def on_notification(self, ctx: HookContext) -> None:
+        ...
+
+
+class TaskCreatedHook(Protocol):
+    async def on_task_created(self, ctx: HookContext) -> None:
+        ...
+
+
+class TaskCompletedHook(Protocol):
+    async def on_task_completed(self, ctx: HookContext) -> None:
+        ...
+
+
+class FileChangedHook(Protocol):
+    async def on_file_changed(self, ctx: HookContext) -> None:
+        ...
+
+
+class WorktreeCreateHook(Protocol):
+    async def on_worktree_create(self, ctx: HookContext) -> None:
+        ...
+
+
+class WorktreeRemoveHook(Protocol):
+    async def on_worktree_remove(self, ctx: HookContext) -> None:
+        ...
+
+
 class PostToolUseFailureHook(Protocol):
     async def on_tool_failure(self, ctx: HookContext) -> None:
         ...
@@ -395,6 +432,12 @@ class HookPipeline:
         subagent_stop_hooks: list[SubagentStopHook] | None = None,
         tool_failure_hooks: list[PostToolUseFailureHook] | None = None,
         permission_request_hooks: list[PermissionRequestHook] | None = None,
+        notification_hooks: list[NotificationHook] | None = None,
+        task_created_hooks: list[TaskCreatedHook] | None = None,
+        task_completed_hooks: list[TaskCompletedHook] | None = None,
+        file_changed_hooks: list[FileChangedHook] | None = None,
+        worktree_create_hooks: list[WorktreeCreateHook] | None = None,
+        worktree_remove_hooks: list[WorktreeRemoveHook] | None = None,
         external_pre_tool_hooks: list[Any] | None = None,
         external_post_tool_hooks: list[Any] | None = None,
         unhandled_hooks: list[Any] | None = None,
@@ -412,6 +455,12 @@ class HookPipeline:
         self.subagent_stop_hooks = subagent_stop_hooks or []
         self.tool_failure_hooks = tool_failure_hooks or []
         self.permission_request_hooks = permission_request_hooks or []
+        self.notification_hooks = notification_hooks or []
+        self.task_created_hooks = task_created_hooks or []
+        self.task_completed_hooks = task_completed_hooks or []
+        self.file_changed_hooks = file_changed_hooks or []
+        self.worktree_create_hooks = worktree_create_hooks or []
+        self.worktree_remove_hooks = worktree_remove_hooks or []
         self.external_pre_tool_hooks = external_pre_tool_hooks or []
         self.external_post_tool_hooks = external_post_tool_hooks or []
         self.unhandled_hooks = unhandled_hooks or []
@@ -556,6 +605,30 @@ class HookPipeline:
     async def run_subagent_stop(self, ctx: HookContext) -> None:
         for hook in self.subagent_stop_hooks:
             await hook.on_subagent_stop(ctx)
+
+    async def run_notification(self, ctx: HookContext) -> None:
+        for hook in self.notification_hooks:
+            await hook.on_notification(ctx)
+
+    async def run_task_created(self, ctx: HookContext) -> None:
+        for hook in self.task_created_hooks:
+            await hook.on_task_created(ctx)
+
+    async def run_task_completed(self, ctx: HookContext) -> None:
+        for hook in self.task_completed_hooks:
+            await hook.on_task_completed(ctx)
+
+    async def run_file_changed(self, ctx: HookContext) -> None:
+        for hook in self.file_changed_hooks:
+            await hook.on_file_changed(ctx)
+
+    async def run_worktree_create(self, ctx: HookContext) -> None:
+        for hook in self.worktree_create_hooks:
+            await hook.on_worktree_create(ctx)
+
+    async def run_worktree_remove(self, ctx: HookContext) -> None:
+        for hook in self.worktree_remove_hooks:
+            await hook.on_worktree_remove(ctx)
 
     async def run_tool_failure(self, ctx: HookContext) -> None:
         for hook in self.tool_failure_hooks:

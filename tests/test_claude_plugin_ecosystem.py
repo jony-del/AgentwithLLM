@@ -207,7 +207,9 @@ async def test_tool_hooks_parse_deny_and_input_output_rewrites() -> None:
     }), 0)
     assert denied.block and denied.decision == "deny" and denied.reason == "unsafe"
     assert LIFECYCLE_EVENT_ATTRS["PreToolUse"] == "external_pre_tool_hooks"
-    assert LIFECYCLE_EVENT_ATTRS["FileChanged"] == "unhandled_hooks"
+    # FileChanged is wired (v2 observational events); genuinely unhandled ones remain parked.
+    assert LIFECYCLE_EVENT_ATTRS["FileChanged"] == "file_changed_hooks"
+    assert LIFECYCLE_EVENT_ATTRS["Elicitation"] == "unhandled_hooks"
 
 
 def test_hook_if_uses_permission_rule_and_claude_tool_alias() -> None:

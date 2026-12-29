@@ -130,7 +130,7 @@ class SandboxManager:
         """Ordered backend factories to try, strongest requested tier first."""
         requested = self.config.backend
         builders = {
-            SandboxTier.NATIVE: NativeBackend,
+            SandboxTier.NATIVE: lambda: NativeBackend(self.config),
             SandboxTier.CONTAINER: lambda: ContainerBackend(
                 self.config, workspace=self.workspace
             ),

@@ -1,0 +1,658 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-11-05T16:33:14Z",
+  "total_seconds": 14.296858400004567,
+  "cells": [
+    {
+      "cell": "multi-100k",
+      "spec": {
+        "lines": 100000,
+        "files": 500,
+        "content": "multilingual",
+        "deep_modules": false,
+        "manifests": false,
+        "restricted_policy": false
+      },
+      "rebuilds": [
+        {
+          "rebuild": 0,
+          "generation_seconds": 0.5685862000100315,
+          "build": {
+            "seconds": 10.291564300001482,
+            "slices": 17,
+            "final": {
+              "schema_version": 1,
+              "workspace": "E:\\ZNGZ\\Code_copy\\learning_proj\\AgentwithLLM\\deliverables\\codeintel-scale-fs9w2s8j\\repo-multi-100k-0",
+              "parser_fingerprint": "python-ast-v1:py3.12:manifests-v2:module-boundaries-v1:ts-a352923032dada86",
+              "worktree_id": "f3c90f774a6dae1703fa2a88",
+              "generation": 1002,
+              "catalog_complete": true,
+              "last_reconcile": 1793896390.5172634,
+              "fts": true,
+              "files": 500,
+              "pending": 0,
+              "embeddings_pending": 500,
+              "embedded_chunks": 0,
+              "states": {
+                "ready": 500
+              },
+              "modules": {
+                "src_c": 55,
+                "src_cpp": 55,
+                "src_cs": 55,
+                "src_go": 56,
+                "src_java": 56,
+                "src_js": 55,
+                "src_py": 56,
+                "src_rs": 56,
+                "src_ts": 56
+              },
+              "structured_languages": [
+                "python",
+                "c",
+                "cpp",
+                "csharp",
+                "go",
+                "java",
+                "javascript",
+                "rust",
+                "tsx",
+                "typescript"
+              ],
+              "reference_precision": "syntactic",
+              "stop_reason": null,
+              "usage": {
+                "files": 2,
+                "bytes": 17244,
+                "candidates": 0,
+                "edges": 0,
+                "output_bytes": 0,
+                "elapsed_ms": 62.0
+              },
+              "maintenance": {
+                "processed_files": 2,
+                "unchanged_files": 0
+              },
+              "replay_pending": false,
+              "semantic_note": null
+            }
+          },
+          "queries": {
+            "latency": {
+              "symbol": {
+                "samples": [
+                  0.012641,
+                  0.01139,
+                  0.013949,
+                  0.009587,
+                  0.01427,
+                  0.012405,
+                  0.009426,
+                  0.012382,
+                  0.012891,
+                  0.011899,
+                  0.012556,
+                  0.010049,
+                  0.010028,
+                  0.011072,
+                  0.012563,
+                  0.009663,
+                  0.011295
+                ],
+                "count": 17,
+                "p50": 0.011898799988557585,
+                "p95": 0.01427010000043083,
+                "unit": "seconds"
+              },
+              "text": {
+                "samples": [
+                  0.122032,
+                  0.120012,
+                  0.122364,
+                  0.585455,
+                  0.109264,
+                  0.117836,
+                  0.113746,
+                  0.12922,
+                  0.12206,
+                  0.126815,
+                  0.113222,
+                  0.11866,
+                  0.124848,
+                  0.11857,
+                  0.115752,
+                  0.124057,
+                  0.121372
+                ],
+                "count": 17,
+                "p50": 0.12137159999110736,
+                "p95": 0.5854553999961354,
+                "unit": "seconds"
+              },
+              "no_match": {
+                "samples": [
+                  0.006499,
+                  0.007098,
+                  0.008447,
+                  0.009234,
+                  0.007989,
+                  0.008036,
+                  0.008188,
+                  0.008094,
+                  0.008095,
+                  0.008435,
+                  0.00831,
+                  0.008043,
+                  0.00793,
+                  0.008638,
+                  0.008652,
+                  0.008192,
+                  0.007096
+                ],
+                "count": 17,
+                "p50": 0.00809480001043994,
+                "p95": 0.009233999997377396,
+                "unit": "seconds"
+              }
+            },
+            "metrics": {
+              "symbol": {
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0,
+                "first_page_recall_at_k": 1.0,
+                "pages_p95": 1
+              },
+              "text": {
+                "recall_at_k": 0.9547511312217194,
+                "recall_retrieved": 0.9683257918552035,
+                "precision_at_k": 0.6088235294117647,
+                "mrr": 0.9607843137254901,
+                "first_page_recall_at_k": 0.9502262443438914,
+                "pages_p95": 4
+              }
+            },
+            "rows": [
+              {
+                "kind": "symbol",
+                "query": "unique_handler_36",
+                "elapsed": 0.012640799992368557,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_17",
+                "elapsed": 0.12203210000006948,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_424",
+                "elapsed": 0.011390499988920055,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_11",
+                "elapsed": 0.12001199999940582,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_128",
+                "elapsed": 0.013949300002423115,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_4",
+                "elapsed": 0.12236449999909382,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_148",
+                "elapsed": 0.009587100008502603,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_3",
+                "elapsed": 0.5854553999961354,
+                "pages": 4,
+                "first_page_recall_at_k": 0.15384615384615385,
+                "recall_at_k": 0.23076923076923078,
+                "recall_retrieved": 0.46153846153846156,
+                "precision_at_k": 0.15,
+                "mrr": 0.3333333333333333
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_114",
+                "elapsed": 0.01427010000043083,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_38",
+                "elapsed": 0.10926359999575652,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.6,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_258",
+                "elapsed": 0.012405100002069958,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_10",
+                "elapsed": 0.11783620000642259,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_140",
+                "elapsed": 0.009425800002645701,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_33",
+                "elapsed": 0.11374610000348184,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.6,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_446",
+                "elapsed": 0.012381599997752346,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_12",
+                "elapsed": 0.1292198000010103,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_282",
+                "elapsed": 0.012890900005004369,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_13",
+                "elapsed": 0.12205990000802558,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_452",
+                "elapsed": 0.011898799988557585,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_11",
+                "elapsed": 0.12681450000673067,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_176",
+                "elapsed": 0.012556300003780052,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_21",
+                "elapsed": 0.11322210000071209,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.6,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_118",
+                "elapsed": 0.010049000004073605,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_6",
+                "elapsed": 0.11865980000584386,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_426",
+                "elapsed": 0.010027899988926947,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_11",
+                "elapsed": 0.12484819999372121,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_264",
+                "elapsed": 0.011072299996158108,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_10",
+                "elapsed": 0.11856979998992756,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_184",
+                "elapsed": 0.012562999996589497,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_25",
+                "elapsed": 0.1157517999963602,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.6,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_446",
+                "elapsed": 0.009663199991337024,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_17",
+                "elapsed": 0.12405660000513308,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              },
+              {
+                "kind": "symbol",
+                "query": "unique_handler_170",
+                "elapsed": 0.011294500000076368,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.05,
+                "mrr": 1.0
+              },
+              {
+                "kind": "text",
+                "query": "needle_marker_6",
+                "elapsed": 0.12137159999110736,
+                "pages": 1,
+                "first_page_recall_at_k": 1.0,
+                "recall_at_k": 1.0,
+                "recall_retrieved": 1.0,
+                "precision_at_k": 0.65,
+                "mrr": 1.0
+              }
+            ],
+            "unexpected_no_match_hits": [],
+            "samples": 51,
+            "note": "metrics paginate up to 4 bounded pages; first_page_recall_at_k shows the single-page budget-truncated view"
+          },
+          "incremental_seconds": 0.0818849999923259,
+          "incremental": {
+            "seconds": 0.017024200002197176,
+            "slices": 1,
+            "final": {
+              "schema_version": 1,
+              "workspace": "E:\\ZNGZ\\Code_copy\\learning_proj\\AgentwithLLM\\deliverables\\codeintel-scale-fs9w2s8j\\repo-multi-100k-0",
+              "parser_fingerprint": "python-ast-v1:py3.12:manifests-v2:module-boundaries-v1:ts-a352923032dada86",
+              "worktree_id": "f3c90f774a6dae1703fa2a88",
+              "generation": 1010,
+              "catalog_complete": true,
+              "last_reconcile": 1793896390.5172634,
+              "fts": true,
+              "files": 500,
+              "pending": 0,
+              "embeddings_pending": 500,
+              "embedded_chunks": 0,
+              "states": {
+                "ready": 500
+              },
+              "modules": {
+                "src_c": 55,
+                "src_cpp": 55,
+                "src_cs": 55,
+                "src_go": 56,
+                "src_java": 56,
+                "src_js": 55,
+                "src_py": 56,
+                "src_rs": 56,
+                "src_ts": 56
+              },
+              "structured_languages": [
+                "python",
+                "c",
+                "cpp",
+                "csharp",
+                "go",
+                "java",
+                "javascript",
+                "rust",
+                "tsx",
+                "typescript"
+              ],
+              "reference_precision": "syntactic",
+              "stop_reason": null,
+              "usage": {
+                "files": 0,
+                "bytes": 0,
+                "candidates": 0,
+                "edges": 0,
+                "output_bytes": 0,
+                "elapsed_ms": 16.0
+              },
+              "maintenance": {
+                "processed_files": 0,
+                "unchanged_files": 0
+              },
+              "replay_pending": false,
+              "semantic_note": null
+            }
+          },
+          "concurrent_hits": 0,
+          "post_cancel_stop_reason": null,
+          "peak_memory_bytes": {
+            "build": 17134085,
+            "queries": 18401642
+          },
+          "index_disk_bytes": 10670081,
+          "resume_hits": 0
+        }
+      ],
+      "samples_requested": 51
+    }
+  ],
+  "provenance": {
+    "source_sha": "b70ed7a4e668a2d405585744c9ec2eb7a1374879",
+    "worktree_dirty": true,
+    "config_sha256": "7e9771b70d118fff34b71499d3ae174067d3207f940d7ad167522637cd8feb2e",
+    "random_seed": 7,
+    "corpus_generation": "seeded",
+    "environment": {
+      "python": "3.12.13",
+      "platform": "Windows-11-10.0.26200-SP0",
+      "processor": "AMD64 Family 25 Model 117 Stepping 2, AuthenticAMD",
+      "cpu_count": 16
+    }
+  },
+  "costs": {
+    "input_tokens": null,
+    "output_tokens": null,
+    "tool_calls": null,
+    "llm_calls": null,
+    "patch_applied": null,
+    "tests_passed": null
+  },
+  "limitations": [
+    "synthetic seeded corpora with generation-known gold, not a heterogeneous real monorepo",
+    "token/tool-call/patch/test metrics are not measurable offline and stay null",
+    "peak memory is tracemalloc Python allocation per phase, not process RSS",
+    "transaction-overlay and verifier-workspace costs are covered by their own benchmarks",
+    "P95 uses nearest-rank over the recorded per-query samples"
+  ]
+}

@@ -39,16 +39,20 @@ class _CodeTool(SessionAwareMixin, WorkspacePathMixin, Tool):
 @builtin_tool
 class CodeSearchTool(_CodeTool):
     name = "code_search"
-    description = ("Search versioned code facts: paths, text, Python symbols and syntactic references. "
+    description = ("Search versioned code facts: paths, text, symbols and syntactic references "
+                   "(Python AST plus tree-sitter languages when installed), with relevance ranking; "
+                   "kind='semantic' runs embedding recall over the optional semantic index; "
+                   "kind='hybrid' fuses lexical and semantic recall with reciprocal-rank fusion. "
                    "Starts in task modules unless path/modules or expand=true is provided. "
                    "Reports incomplete coverage and repeated queries; follow exploration.next_action to continue or adjust scope. "
                    "Use polaris code build to construct the index.")
     input_schema = {"type": "object", "properties": {
         "query": {"type": "string", "minLength": 1},
-        "kind": {"enum": ["auto", "path", "text", "symbol", "references", "calls", "imports", "inherits", "package_dependency", "build_dependency", "local_dependency"]},
+        "kind": {"enum": ["auto", "path", "text", "symbol", "references", "calls", "imports", "inherits", "package_dependency", "build_dependency", "local_dependency", "semantic", "hybrid"]},
         "path": {"type": "string"}, "modules": {"type": "array", "items": {"type": "string"}},
         "language": {"type": "string"}, "expand": {"type": "boolean"},
         "regex": {"type": "boolean"}, "ignore_case": {"type": "boolean"},
+        "rank": {"type": "boolean"},
         "direction": {"enum": ["incoming", "outgoing"]},
         "limit": {"type": "integer", "minimum": 1}, "cursor": {"type": "string"}}, "required": ["query"]}
 
@@ -65,7 +69,7 @@ class CodeSearchTool(_CodeTool):
             language=arguments.get("language"), regex=bool(arguments.get("regex")),
             ignore_case=bool(arguments.get("ignore_case")), limit=int(arguments.get("limit", 100)),
             cursor=arguments.get("cursor"), direction=str(arguments.get("direction", "incoming")),
-            expand_scope=implicit_scope)
+            expand_scope=implicit_scope, rank=bool(arguments.get("rank", True)))
         page = await service.search(request, scope=current_execution_scope(),
             allowed=lambda path: path_allowed(self.session, path, self.name))
         new_evidence = 0

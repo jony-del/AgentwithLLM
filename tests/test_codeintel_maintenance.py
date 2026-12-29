@@ -22,7 +22,7 @@ async def test_unchanged_audit_hashes_without_reextracting_or_revising(tmp_path,
         before = (await service.search(SearchRequest("target", kind="symbol"))).hits[0]
         def forbidden(*args):
             pytest.fail("unchanged audit reparsed source")
-        monkeypatch.setattr(indexer, "python_structure", forbidden)
+        monkeypatch.setattr(indexer, "structure", forbidden)
         status = await service.ensure_index(audit=True)
         after = (await service.search(SearchRequest("target", kind="symbol"))).hits[0]
         assert status["usage"]["bytes"] > 0 and status["maintenance"]["unchanged_files"] == 1
@@ -132,13 +132,13 @@ async def test_slow_file_finishes_without_repeated_slice_starvation(tmp_path, mo
     root = tmp_path / "repo"
     root.mkdir()
     (root / "a.py").write_text("def slow(): return 1\n")
-    parse = indexer.python_structure
+    parse = indexer.structure
     calls = []
-    def slow(text):
+    def slow(path, text):
         calls.append(True)
         time.sleep(.08)
-        return parse(text)
-    monkeypatch.setattr(indexer, "python_structure", slow)
+        return parse(path, text)
+    monkeypatch.setattr(indexer, "structure", slow)
     service = CodeIntelligenceService(root, CodeIntelConfig(watch=False, maintenance_seconds=.03,
                                                            query_seconds=2), database=tmp_path / "index.db")
     try:

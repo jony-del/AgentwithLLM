@@ -1260,6 +1260,44 @@ class CompressionPipeline:
     def _track_b_body(self, prefix: list[Message]) -> str:
         return self._bounded_track_b(prefix)[0]
 
+    # Per-message-type char budgets for the deterministic Track B fallback: what the
+    # model needs to keep working (the task, its own reasoning, tool failures) gets
+    # more space than raw tool output, while every fold still shrinks substantially
+    # (the inventory header is the always-kept part; losing it was the old fallback's
+    # worst failure mode).
+    _TRACK_B_BUDGETS = {"user": 240, "assistant": 200, "tool": 80, "system": 96}
+    _TRACK_B_ERROR_BUDGET = 200
+
+    def _track_b_inventory(self, prefix: list[Message]) -> str:
+        """Compact, always-kept inventory of files touched, tools used, and errors."""
+        paths: list[str] = []
+        tools: list[str] = []
+        errors: list[str] = []
+        for message in prefix:
+            for call in message.metadata.get("tool_calls") or []:
+                if isinstance(call, dict):
+                    name = str(call.get("name", ""))
+                    if name and name not in tools:
+                        tools.append(name)
+                    arguments = call.get("arguments") or {}
+                    if isinstance(arguments, dict):
+                        for key in ("path", "file_path", "source", "destination"):
+                            value = arguments.get(key)
+                            if isinstance(value, str) and value and value not in paths:
+                                paths.append(value)
+            if message.role == "tool" and message.metadata.get("ok") is False:
+                snippet = " ".join(message.content.split())[:120]
+                if snippet:
+                    errors.append(f"{message.name or 'tool'}: {snippet}")
+        sections: list[str] = []
+        if paths:
+            sections.append("files: " + ", ".join(paths[:24]) + (" …" if len(paths) > 24 else ""))
+        if tools:
+            sections.append("tools: " + ", ".join(tools[:16]) + (" …" if len(tools) > 16 else ""))
+        if errors:
+            sections.append("errors: " + " | ".join(errors[:4]) + (" …" if len(errors) > 4 else ""))
+        return "[" + "; ".join(sections) + "]" if sections else ""
+
     def _bounded_track_b(self, prefix: list[Message]) -> tuple[str, bool]:
         """Incrementally construct Track B; never allocate an unbounded joined string."""
 
@@ -1269,9 +1307,16 @@ class CompressionPipeline:
         marker = " [... summary truncated ...]"
         pieces: list[str] = []
         used = 0
+        inventory = self._track_b_inventory(prefix)
+        if inventory:
+            pieces.append(inventory)
+            used += len(inventory)
         truncated = False
         for message in prefix:
-            part = (" | " if pieces else "") + f"{message.role}: {message.content[:160]}"
+            budget = self._TRACK_B_BUDGETS.get(message.role, 120)
+            if message.role == "tool" and message.metadata.get("ok") is False:
+                budget = self._TRACK_B_ERROR_BUDGET
+            part = (" | " if pieces else "") + f"{message.role}: {message.content[:budget]}"
             if used + len(part) <= limit:
                 pieces.append(part)
                 used += len(part)

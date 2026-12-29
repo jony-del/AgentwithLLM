@@ -8,7 +8,8 @@ explicit provider, never inferred from a model id.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 
 from agent_core.model_validation import CLAUDE_PROVIDER, OPENAI_PROVIDER
 from agent_core.providers.claude import ALL_EFFORT_LEVELS, available_efforts
@@ -81,10 +82,116 @@ _OPENAI_PICKER_SPEC = PickerSpec(
 
 
 def picker_spec_for_provider(provider: str) -> PickerSpec | None:
-    """Return picker data for an explicitly selected provider, if supported."""
+    """Return picker data for an explicitly selected provider, if supported.
 
-    if provider == CLAUDE_PROVIDER:
-        return _CLAUDE_PICKER_SPEC
-    if provider == OPENAI_PROVIDER:
-        return _OPENAI_PICKER_SPEC
+    A fresh dynamic cache (populated by :func:`refresh_dynamic_models`) takes
+    priority over the static table — newly released models become selectable
+    without a code change. Stale/missing caches fall back to the static table.
+    """
+    static = _CLAUDE_PICKER_SPEC if provider == CLAUDE_PROVIDER else (
+        _OPENAI_PICKER_SPEC if provider == OPENAI_PROVIDER else None
+    )
+    if static is None:
+        return None
+    dynamic = cached_dynamic_models(provider)
+    if not dynamic:
+        return static
+    dynamic_ids = {model for model, _label in dynamic}
+    merged = tuple(dynamic) + tuple(item for item in static.models if item[0] not in dynamic_ids)
+    return replace(static, models=merged)
+
+
+# --- dynamic model discovery (provider /models endpoint + 24h disk cache) ----
+
+_DYNAMIC_CACHE_TTL_SECONDS = 24 * 3600
+
+
+def _dynamic_cache_path(provider: str) -> Path:
+    import os
+
+    root = Path(os.environ.get("POLARIS_HOME", str(Path.home() / ".polaris")))
+    return root / "cache" / f"models-{provider}.json"
+
+
+def cached_dynamic_models(provider: str) -> list[tuple[str, str]] | None:
+    """Read the cached provider model list, or None when missing/stale/invalid."""
+    import json
+    import time
+
+    path = _dynamic_cache_path(provider)
+    try:
+        if time.time() - path.stat().st_mtime > _DYNAMIC_CACHE_TTL_SECONDS:
+            return None
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError):
+        return None
+    models = value.get("models")
+    if not isinstance(models, list) or not models:
+        return None
+    result = [(str(item[0]), str(item[1])) for item in models if isinstance(item, list) and len(item) == 2]
+    return result or None
+
+
+def _fetch_provider_models(provider: str) -> list[str] | None:
+    """GET the provider's model-list endpoint; None on any failure (best-effort)."""
+    try:
+        import httpx
+
+        from agent_core import credentials
+
+        if provider == CLAUDE_PROVIDER:
+            key = credentials.provider_credential("claude")
+            if not key:
+                return None
+            import os
+
+            base = os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com").rstrip("/")
+            response = httpx.get(
+                f"{base}/v1/models",
+                headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+                timeout=5.0,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            return sorted(str(item["id"]) for item in payload.get("data", []) if item.get("id"))
+        if provider == OPENAI_PROVIDER:
+            key = credentials.provider_credential("openai")
+            if not key:
+                return None
+            import os
+
+            base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+            response = httpx.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"}, timeout=5.0)
+            response.raise_for_status()
+            payload = response.json()
+            return sorted(str(item["id"]) for item in payload.get("data", []) if item.get("id"))
+    except Exception:  # noqa: BLE001 - discovery is strictly best-effort
+        return None
     return None
+
+
+def refresh_dynamic_models(provider: str) -> bool:
+    """Refresh the on-disk model cache for ``provider``; False on any failure."""
+    import json
+
+    if provider not in {CLAUDE_PROVIDER, OPENAI_PROVIDER}:
+        return False
+    ids = _fetch_provider_models(provider)
+    if not ids:
+        return False
+    if provider == CLAUDE_PROVIDER:
+        efforts_fn = available_efforts
+    else:
+        efforts_fn = openai_available_efforts
+    models = [(model_id, model_id) for model_id in ids if efforts_fn(model_id)]
+    if not models:
+        return False
+    path = _dynamic_cache_path(provider)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"models": models}, indent=1), encoding="utf-8")
+        temporary.replace(path)
+        return True
+    except OSError:
+        return False

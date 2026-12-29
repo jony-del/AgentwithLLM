@@ -149,7 +149,7 @@ class _HungReadProvider:
 async def test_provider_read_cancellation_releases_gate_and_fires_session_end(tmp_path: Path) -> None:
     provider = _HungReadProvider()
     spy = _SessionEndSpy()
-    agent = ReActAgent(provider, _config(tmp_path), hooks=HookPipeline(session_end_hooks=[spy]))
+    agent = ReActAgent(provider, _config(tmp_path), workspace=tmp_path, hooks=HookPipeline(session_end_hooks=[spy]))
     gate = _gate(agent)
     token = CancellationToken()
     outer = ExecutionScope.for_workspace(tmp_path, cancellation=token)
@@ -216,7 +216,7 @@ class _Retrying429Provider:
 async def test_run_cancelled_during_429_backoff_stops_bounded_and_frees_gate(tmp_path: Path) -> None:
     provider = _Retrying429Provider()
     spy = _SessionEndSpy()
-    agent = ReActAgent(provider, _config(tmp_path), hooks=HookPipeline(session_end_hooks=[spy]))
+    agent = ReActAgent(provider, _config(tmp_path), workspace=tmp_path, hooks=HookPipeline(session_end_hooks=[spy]))
     gate = _gate(agent)
     token = CancellationToken()
     outer = ExecutionScope.for_workspace(tmp_path, cancellation=token)
@@ -302,6 +302,7 @@ async def test_run_cancelled_mid_sync_tool_unwinds_at_safe_point(tmp_path: Path)
     agent = ReActAgent(
         provider,
         _config(tmp_path),
+        workspace=tmp_path,
         tools=registry,
         hooks=HookPipeline(session_end_hooks=[spy]),
     )
@@ -409,7 +410,7 @@ async def test_repeated_cancellation_fires_session_end_once(tmp_path: Path) -> N
     the spawn-level one is pinned in tests/test_subagent.py)."""
     provider = _HungReadProvider()
     spy = _SessionEndSpy()
-    agent = ReActAgent(provider, _config(tmp_path), hooks=HookPipeline(session_end_hooks=[spy]))
+    agent = ReActAgent(provider, _config(tmp_path), workspace=tmp_path, hooks=HookPipeline(session_end_hooks=[spy]))
     token = CancellationToken()
     outer = ExecutionScope.for_workspace(tmp_path, cancellation=token)
     before = asyncio.all_tasks()

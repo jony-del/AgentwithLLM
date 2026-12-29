@@ -48,10 +48,31 @@ memory = [
 codeintel = [
     "watchdog>=4,<7",
 ]
+# Optional tree-sitter grammars for structural extraction beyond Python
+# (js/ts/go/rust/java/c/cpp/c#). Without them those languages stay text-only
+# and the index coverage metadata says so explicitly.
+codeintel-treesitter = [
+    "tree-sitter>=0.23,<0.26",
+    "tree-sitter-javascript>=0.23",
+    "tree-sitter-typescript>=0.23",
+    "tree-sitter-go>=0.23",
+    "tree-sitter-rust>=0.23",
+    "tree-sitter-java>=0.23",
+    "tree-sitter-c>=0.23",
+    "tree-sitter-cpp>=0.23",
+    "tree-sitter-c-sharp>=0.23",
+]
 # OS credential store integration for `polaris setup` (keyring is imported lazily;
 # without it the wizard prints env-var persistence instructions instead).
 credentials = [
     "keyring>=25",
+]
+# OpenTelemetry export for the structured run tracer (agent_core/tracing.py).
+# Without it the null tracer stays active: spans are free no-ops.
+tracing = [
+    "opentelemetry-api>=1.20",
+    "opentelemetry-sdk>=1.20",
+    "opentelemetry-exporter-otlp-proto-http>=1.20",
 ]
 # SWE-bench is deliberately optional: importing/running the normal Agent does not
 # need HuggingFace, Docker, or the official Harness.  Keep these broad enough to
@@ -63,7 +84,7 @@ swebench = [
     "swebench>=5.0,<6",
 ]
 all = [
-    "agent-with-llm[web,mcp,terminal,memory,codeintel,swebench,credentials]",
+    "agent-with-llm[web,mcp,terminal,memory,codeintel,codeintel-treesitter,swebench,credentials]",
 ]
 dev = [
     "pytest>=8.0",

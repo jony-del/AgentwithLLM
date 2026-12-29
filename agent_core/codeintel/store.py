@@ -95,6 +95,13 @@ class CodeStore:
                 CREATE INDEX IF NOT EXISTS package_link_source ON package_links(from_root, from_name);
                 CREATE INDEX IF NOT EXISTS package_link_manifest ON package_links(manifest);
                 CREATE INDEX IF NOT EXISTS package_link_resolution ON package_links(resolution, to_name);
+                CREATE TABLE IF NOT EXISTS embedding_pending(path TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS code_embeddings(
+                    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                    symbol TEXT NOT NULL, kind TEXT NOT NULL, line INTEGER NOT NULL, end_line INTEGER NOT NULL,
+                    vector BLOB NOT NULL, dim INTEGER NOT NULL, fingerprint TEXT NOT NULL,
+                    PRIMARY KEY(file_id, symbol, line)
+                );
             """)
             version = db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
             if version and version[0] != str(SCHEMA_VERSION):
@@ -166,6 +173,8 @@ class CodeStore:
                     "generation": int(self.get(db, "generation"))}
 
     def status(self) -> dict[str, Any]:
+        from agent_core.codeintel.parsers import structured_languages
+
         with self.connect() as db:
             return {"schema_version": SCHEMA_VERSION, "workspace": str(self.root),
                     "parser_fingerprint": self.get(db, "parser_fingerprint"),
@@ -175,6 +184,8 @@ class CodeStore:
                     "fts": self.get(db, "fts") == "1",
                     "files": db.execute("SELECT count(*) FROM files").fetchone()[0],
                     "pending": db.execute("SELECT count(*) FROM pending").fetchone()[0],
+                    "embeddings_pending": db.execute("SELECT count(*) FROM embedding_pending").fetchone()[0],
+                    "embedded_chunks": db.execute("SELECT count(*) FROM code_embeddings").fetchone()[0],
                     "states": dict(db.execute("SELECT state,count(*) FROM files GROUP BY state")),
                     "modules": dict(db.execute("SELECT module,count(*) FROM files GROUP BY module")),
-                    "structured_languages": ["python"], "reference_precision": "syntactic"}
+                    "structured_languages": structured_languages(), "reference_precision": "syntactic"}

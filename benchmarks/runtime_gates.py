@@ -133,7 +133,11 @@ class _ParkedReadProvider:
 
 async def _cancellation_sample(workspace: Path) -> tuple[float, list[str]]:
     provider = _ParkedReadProvider()
-    agent = ReActAgent(provider, _bench_config(workspace))
+    # Pin the execution workspace to the scratch directory: without it the session
+    # workspace defaults to the process cwd, and the run-start revision capture
+    # would hash whatever repository the gate happens to be launched from (33s+
+    # per sample on a large checkout) instead of timing the cancellation unwind.
+    agent = ReActAgent(provider, _bench_config(workspace), workspace=workspace)
     token = CancellationToken()
     gate = ProviderGate(max_concurrency=1)
     scope = ExecutionScope.for_workspace(

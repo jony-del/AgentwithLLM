@@ -50,15 +50,18 @@ not indexed. Unsupported files/encodings and oversized files are reported as exc
 | Incremental updates | Durable post-commit outbox, idempotent pending queue, external events |
 | Reconciliation | Resumable directory queue; restart redoes only unfinished directories |
 | Text | SQLite FTS5 trigram candidate generation, original-content verification |
-| Symbols | Python AST functions, classes and assignment targets |
-| References | Python syntactic names, calls, imports and inheritance; unresolved by design |
+| Symbols | Python AST functions, classes and assignment targets; tree-sitter extraction for js/ts/tsx/go/rust/java/c/cpp/c# (optional `codeintel-treesitter` extra) |
+| References | Syntactic names, calls, imports and inheritance across parsed languages; unresolved by design |
+| Ranking | Relevance-ordered symbol/text results (module import in-degree, FTS bm25, test-file penalty); offset pagination over the ranked window; `rank=false` restores path order |
 | Package/build facts | Static package.json, pyproject.toml, Cargo.toml and go.mod dependencies |
 | Other languages | Path/text retrieval; configured LSP tools remain available |
 | Working set | Bounded task-local versioned ranges, module hints, compaction references |
 | Versions | SHA-256 of original bytes, worktree identity, index revision |
 | Partitioning | Worktree/policy-isolated databases; indexed logical module partitions |
 | Cache | Bounded content-addressed line cache; hash verification remains mandatory |
-| Semantic embeddings | Intentionally not enabled or implemented in this release |
+| Parallel build | Process-pool parsing (default min(cpu-1, 8) workers), single-writer batches; `build_workers` tunes or forces serial |
+| Semantic embeddings | Optional `[codeintel] semantic_index`: BGE-M3 symbol/file chunk vectors; `code_search kind="semantic"` with hash-verified hits |
+| Hybrid retrieval | `code_search kind="hybrid"`: single-shot RRF fusion of the lexical (FTS bm25, ANY-term) and semantic arms; per-hit provenance and fused score |
 
 Modules currently use the first path component (root files belong to `.`). This is a
 directory partition, not a claim to resolve every build-system package boundary.

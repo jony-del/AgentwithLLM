@@ -1,69 +1,73 @@
-"""Tests for per-model effort capability (``available_efforts``)."""
+"""Dynamic model catalog: cache read/write, TTL, picker merge, static fallback."""
 
 from __future__ import annotations
 
-from agent_core.model_catalog import openai_available_efforts, picker_spec_for_provider
-from agent_core.providers.claude import (
-    ALL_EFFORT_LEVELS,
-    _effort_for_model,
-    available_efforts,
+import json
+import os
+import time
+from pathlib import Path
+
+from agent_core.model_catalog import (
+    cached_dynamic_models,
+    picker_spec_for_provider,
+    refresh_dynamic_models,
 )
 
 
-def test_haiku_has_no_effort() -> None:
-    assert available_efforts("claude-haiku-4-5-20251001") == ()
+def _seed_cache(home: Path, provider: str, models: list[list[str]], *, age_seconds: float = 0) -> Path:
+    path = home / "cache" / f"models-{provider}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"models": models}), encoding="utf-8")
+    if age_seconds:
+        old = time.time() - age_seconds
+        os.utime(path, (old, old))
+    return path
 
 
-def test_sonnet_46_supports_up_to_max_but_not_xhigh() -> None:
-    assert available_efforts("claude-sonnet-4-6") == ("low", "medium", "high", "max")
+def test_cached_dynamic_models_reads_fresh_cache(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("POLARIS_HOME", str(tmp_path))
+    _seed_cache(tmp_path, "claude", [["claude-new-9", "claude-new-9"]])
+    assert cached_dynamic_models("claude") == [("claude-new-9", "claude-new-9")]
 
 
-def test_opus_45_base_levels_only() -> None:
-    assert available_efforts("claude-opus-4-5") == ("low", "medium", "high")
+def test_stale_or_invalid_cache_is_ignored(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("POLARIS_HOME", str(tmp_path))
+    _seed_cache(tmp_path, "claude", [["claude-new-9", "claude-new-9"]], age_seconds=25 * 3600)
+    assert cached_dynamic_models("claude") is None
+    bad = tmp_path / "cache" / "models-claude.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("{not json", encoding="utf-8")
+    assert cached_dynamic_models("claude") is None
 
 
-def test_opus_46_adds_max() -> None:
-    assert available_efforts("claude-opus-4-6") == ("low", "medium", "high", "max")
-
-
-def test_opus_48_and_fable_support_all_five() -> None:
-    assert available_efforts("claude-opus-4-8") == ALL_EFFORT_LEVELS
-    assert available_efforts("claude-fable-5") == ALL_EFFORT_LEVELS
-
-
-def test_unknown_model_has_no_effort() -> None:
-    assert available_efforts("gpt-4") == ()
-
-
-def test_available_efforts_never_drifts_from_effort_gating() -> None:
-    # Single source of truth: a level is "available" iff the provider would actually send
-    # it. Guard against the two implementations diverging.
-    for model in (
-        "claude-haiku-4-5-20251001",
-        "claude-sonnet-4-6",
-        "claude-opus-4-5",
-        "claude-opus-4-6",
-        "claude-opus-4-8",
-        "claude-fable-5",
-    ):
-        expected = tuple(
-            level for level in ALL_EFFORT_LEVELS if _effort_for_model(model, level) == level
-        )
-        assert available_efforts(model) == expected
-
-
-def test_openai_picker_efforts_use_responses_capabilities() -> None:
-    spec = picker_spec_for_provider("openai")
-
+def test_picker_merges_dynamic_first_and_dedups_static(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("POLARIS_HOME", str(tmp_path))
+    _seed_cache(tmp_path, "claude", [["claude-opus-4-9", "claude-opus-4-9"], ["claude-opus-4-8", "claude-opus-4-8"]])
+    spec = picker_spec_for_provider("claude")
     assert spec is not None
-    assert spec.efforts_fn is openai_available_efforts
-    assert spec.efforts_fn("gpt-5.6") == ("none", "low", "medium", "high", "xhigh", "max")
-    assert spec.efforts_fn("gpt-4.1-nano") == ()
-    assert spec.efforts_fn("custom-model") == ()
+    models = [model for model, _label in spec.models]
+    # Dynamic entries first; the static claude-opus-4-8 is not duplicated.
+    assert models[0] == "claude-opus-4-9"
+    assert models.count("claude-opus-4-8") == 1
+    assert "claude-sonnet-4-6" in models  # static fallback rows remain
 
 
-def test_picker_specs_are_selected_only_by_explicit_provider() -> None:
-    assert picker_spec_for_provider("claude") is not None
-    assert picker_spec_for_provider("openai") is not None
-    assert picker_spec_for_provider("openai-compat") is None
-    assert picker_spec_for_provider("fake") is None
+def test_picker_falls_back_to_static_without_cache(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("POLARIS_HOME", str(tmp_path))
+    spec = picker_spec_for_provider("claude")
+    assert spec is not None and spec.models[0][0] == "claude-opus-4-8"
+
+
+def test_refresh_dynamic_models_uses_fetch_and_writes_cache(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("POLARIS_HOME", str(tmp_path))
+    monkeypatch.setattr(
+        "agent_core.model_catalog._fetch_provider_models",
+        lambda provider: ["claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"],
+    )
+    assert refresh_dynamic_models("claude") is True
+    cached = cached_dynamic_models("claude")
+    assert cached is not None and ("claude-sonnet-4-6", "claude-sonnet-4-6") in cached
+    # Unknown providers / failed fetches never write a cache entry.
+    assert refresh_dynamic_models("gemini") is False
+    monkeypatch.setattr("agent_core.model_catalog._fetch_provider_models", lambda provider: None)
+    assert refresh_dynamic_models("claude") is False

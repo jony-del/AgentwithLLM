@@ -385,16 +385,16 @@ async def test_new_event_during_parse_is_not_overwritten(tmp_path, monkeypatch):
     service = await built(tmp_path)
     file.write_text("second = 2\n")
     await service.publish_changes(ChangeSet("second", ("a.py",)))
-    parse = indexer.python_structure
-    def concurrent_update(text):
-        facts = parse(text)
+    parse = indexer.structure
+    def concurrent_update(path, text):
+        facts = parse(path, text)
         file.write_text("third = 3\n")
         service.store.enqueue("third", ("a.py",), "external")
         return facts
-    monkeypatch.setattr(indexer, "python_structure", concurrent_update)
+    monkeypatch.setattr(indexer, "structure", concurrent_update)
     await service.ensure_index()
     assert (await service.status())["pending"] == 1
-    monkeypatch.setattr(indexer, "python_structure", parse)
+    monkeypatch.setattr(indexer, "structure", parse)
     await service.ensure_index()
     assert (await service.search(SearchRequest("third", kind="symbol"))).hits
     assert not (await service.search(SearchRequest("second", kind="symbol"))).hits

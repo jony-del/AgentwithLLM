@@ -176,8 +176,8 @@ class MCPClientManager:
         transport = (server.transport or "stdio").lower()
         public_addresses: tuple[str, ...] = ()
         if server.network_policy == "public-only":
-            if transport not in {"streamable-http", "streamable_http", "http"}:
-                raise ValueError("untrusted remote MCP requires streamable HTTPS")
+            if transport not in {"streamable-http", "streamable_http", "http", "sse"}:
+                raise ValueError("untrusted remote MCP requires streamable HTTPS or SSE")
             if server.headers or server.headers_helper or server.env or server.oauth:
                 raise ValueError("untrusted remote MCP must not receive credentials or host environment")
             public_addresses = _validate_public_remote(server.url)
@@ -227,9 +227,33 @@ class MCPClientManager:
         elif transport == "sse":
             from mcp.client.sse import sse_client
 
-            streams = await stack.enter_async_context(
-                sse_client(server.url, headers=headers or None)
-            )
+            if public_addresses:
+                import httpx2
+
+                # Same public-only hardening as streamable-http: DNS-pinned,
+                # proxy-free, redirect-free client, owned by this exit stack.
+                pinned = await stack.enter_async_context(
+                    _public_http_client(
+                        server.url,
+                        public_addresses,
+                        timeout=httpx2.Timeout(server.timeout, read=max(server.timeout, 300.0)),
+                    )
+                )
+
+                def _pinned_factory(
+                    headers: dict[str, str] | None = None,
+                    timeout: Any | None = None,
+                    auth: Any | None = None,
+                ) -> Any:
+                    return pinned
+
+                streams = await stack.enter_async_context(
+                    sse_client(server.url, httpx_client_factory=_pinned_factory)
+                )
+            else:
+                streams = await stack.enter_async_context(
+                    sse_client(server.url, headers=headers or None)
+                )
         elif transport in {"ws", "wss", "websocket"}:
             from mcp.client.websocket import websocket_client
 

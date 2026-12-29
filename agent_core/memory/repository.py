@@ -284,6 +284,39 @@ class MemoryRepository:
             self._rebuild_index_locked()
         return updated
 
+    def touch(self, memory_ids: Iterable[str], *, accessed_at: str | None = None) -> int:
+        """Batch-record recall access in ``legacy`` without bumping ``updated_at``.
+
+        Access signals (``access_count`` / ``last_accessed_at``) feed the dreaming
+        forgetting curve; ``updated_at`` must keep reflecting *content* recency, so
+        it is deliberately preserved. Unknown ids are skipped. MEMORY.md is not
+        rebuilt: it renders only name/description, which touch never changes.
+        """
+        ids = [str(memory_id) for memory_id in dict.fromkeys(memory_ids)]
+        if not ids:
+            return 0
+        stamp = accessed_at or utc_now()
+        self._ensure_root()
+        touched = 0
+        with FileLock(self.lock_path):
+            for memory_id in ids:
+                self._validate_id(memory_id)
+                path = self._find_path(memory_id)
+                if path is None:
+                    continue
+                current = _parse_document(path)
+                legacy = dict(current.legacy)
+                try:
+                    count = int(legacy.get("access_count") or 0)
+                except (TypeError, ValueError):
+                    count = 0
+                legacy["access_count"] = count + 1
+                legacy["last_accessed_at"] = stamp
+                updated = replace(current, legacy=legacy, path=str(path))
+                _atomic_write(path, _render_document(updated))
+                touched += 1
+        return touched
+
     def archive(self, memory_id: str) -> MemoryDocument:
         self._ensure_root()
         with FileLock(self.lock_path):

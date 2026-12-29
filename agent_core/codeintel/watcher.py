@@ -16,6 +16,17 @@ from agent_core.permission_safety import is_secret_path
 
 logger = logging.getLogger(__name__)
 
+# Never-fan-out directory names: VCS internals, dependency trees, caches. A
+# recursive root watch would otherwise drown the queue on every git/pip action.
+_DENSE_DENYLIST = frozenset(
+    {".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
+     ".mypy_cache", ".pytest_cache", ".ruff_cache", ".hypothesis"}
+)
+
+
+def _dense_path(relative: Path) -> bool:
+    return bool(set(relative.parts) & _DENSE_DENYLIST)
+
 
 class WatchChanges:
     """Bounded coalescing queue; publication acknowledges only observed versions.
@@ -42,6 +53,8 @@ class WatchChanges:
         except ValueError:
             return
         if ".." in relative.parts:
+            return
+        if _dense_path(relative):
             return
         if excluded_path(relative.as_posix(), self.exclude_paths, directory=directory) or is_secret_path(relative):
             return
@@ -97,10 +110,17 @@ async def maintain(service: Any) -> None:
 
             handler = Handler()
             service._observer = Observer()
-            service._observer.schedule(handler, str(service.workspace), recursive=False)
+            recursive = getattr(service.config, "watch_recursive", True)
+            service._observer.schedule(handler, str(service.workspace), recursive=recursive)
             watched.add(str(service.workspace))
             service._observer.start()
-            service.watch_state = "os_events (up to 512 directories) + periodic reconciliation"
+            if recursive:
+                service.watch_state = "os_events (recursive root watch) + periodic reconciliation"
+            else:
+                service.watch_state = (
+                    f"os_events (up to {service.config.watch_max_dirs} directories)"
+                    " + periodic reconciliation"
+                )
         except (ImportError, OSError, RuntimeError) as exc:
             service.watch_state = "periodic_reconciliation_only"
             logger.info("code watcher unavailable (%s); periodic reconciliation active", exc)
@@ -128,13 +148,15 @@ async def maintain(service: Any) -> None:
                         service.watch_state = "degraded:index_disk_quota; index writes paused, queries unaffected"
                     elif quota_blocked_until:
                         quota_blocked_until = 0.0
-            if reconcile and service._observer is not None and handler is not None and len(watched) < 512:
+            if (reconcile and service._observer is not None and handler is not None
+                    and not getattr(service.config, "watch_recursive", True)
+                    and len(watched) < service.config.watch_max_dirs):
                 def directories() -> list[str]:
                     with service.store.connect() as db:
                         rows = db.execute("SELECT path FROM files ORDER BY path LIMIT 2000").fetchall()
                     return sorted({str((service.workspace / row[0]).parent) for row in rows})
                 for directory in await asyncio.to_thread(directories):
-                    if directory not in watched and len(watched) < 512:
+                    if directory not in watched and len(watched) < service.config.watch_max_dirs:
                         service._observer.schedule(handler, directory, recursive=False)
                         watched.add(directory)
         except asyncio.CancelledError:

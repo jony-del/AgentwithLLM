@@ -27,6 +27,7 @@ from agent_core.config import (
     resolve_mcp_config,
     resolve_memory_config,
     resolve_output_config,
+    resolve_task_config,
     resolve_permission_rules,
     resolve_persist_compaction_boundary,
     resolve_sandbox_config,
@@ -177,6 +178,25 @@ def _settings_base_url(values: dict, *env_vars: str) -> str | None:
 
 def _make_provider(values: dict):
     provider = values["provider"]
+    primary = _build_named_provider(provider, values)
+    # Top-level `fallbacks = ["openai-compat:gpt-5.2", "openai"]` — each leg may
+    # carry its own model id (a Claude id means nothing to an OpenAI endpoint).
+    fallbacks = [str(item) for item in values.get("fallbacks", []) if str(item).strip()]
+    legs = [entry for entry in fallbacks if entry.split(":", 1)[0] != provider]
+    if not legs:
+        return primary
+    from agent_core.providers.fallback import FallbackProvider
+
+    chain: list[tuple[Any, str | None]] = [(primary, None)]
+    for entry in legs:
+        name, _, model_override = entry.partition(":")
+        chain.append((_build_named_provider(name.strip(), values), model_override.strip() or None))
+    return FallbackProvider(chain, on_fallback=lambda src, dst, err: print(
+        f"[fallback] {src} failed transiently ({err}); continuing with {dst}", file=sys.stderr
+    ))
+
+
+def _build_named_provider(provider: str, values: dict):
     if provider == "claude":
         return ClaudeProvider(base_url=_settings_base_url(values, "ANTHROPIC_BASE_URL"))
     if provider == "openai":
@@ -458,6 +478,7 @@ def build_agent(args: argparse.Namespace) -> "BuiltAgent":
         codeintel=resolve_codeintel_config(config_file),
         snapshots=resolve_snapshot_config(config_file),
         output=resolve_output_config(config_file),
+        task_scheduler=resolve_task_config(config_file)["scheduler_mode"],
         compression=resolve_compression_config(config_file),
         tool_use_summary=resolve_tool_use_summary_config(config_file),
         project_instructions=bool(context["project_instructions"]),
@@ -1277,12 +1298,57 @@ def _open_store(config: MemoryConfig) -> RepositoryMemoryStore:
     return RepositoryMemoryStore(_open_repository(config))
 
 
+def models_command(args: argparse.Namespace) -> int:
+    """List or refresh the dynamic model catalog (24h disk cache + static fallback)."""
+    from agent_core.model_catalog import (
+        cached_dynamic_models,
+        picker_spec_for_provider,
+        refresh_dynamic_models,
+    )
+
+    values = _resolve(args)
+    provider = values["provider"]
+    if args.action == "refresh":
+        ok = refresh_dynamic_models(provider)
+        if ok:
+            print(f"model catalog refreshed for {provider}")
+            return 0
+        print(f"model catalog refresh failed for {provider} (network/auth/endpoint); static list stays in effect", file=sys.stderr)
+        return 1
+    cached = cached_dynamic_models(provider)
+    spec = picker_spec_for_provider(provider)
+    if spec is None:
+        print(f"provider {provider!r} has no model catalog")
+        return 1
+    print(f"provider: {provider} (dynamic cache: {'fresh, ' + str(len(cached)) + ' models' if cached else 'none/stale'})")
+    for model_id, label in spec.models:
+        print(f"  {model_id}  —  {label}")
+    return 0
+
+
 def dream_command(args: argparse.Namespace) -> int:
     """Run an offline dreaming pass: decay/forget, merge, and synthesise insights."""
     values = _resolve(args)
     config = _memory_config(args)
     store = _open_store(config)
-    dreamer = Dreamer(store, config, _make_provider(values), ProviderConfig(model=values["model"]))
+    embedding_backend = None
+    try:
+        retrieval = config.retrieval
+        if retrieval is not None and retrieval.mode == "hybrid":
+            from agent_core.memory.runtime import load_installed_backends
+
+            embedding_backend, _reranker = load_installed_backends(
+                model_threads=retrieval.model_threads
+            )
+    except Exception:  # noqa: BLE001 - merge/dedup degrade to lexical without models
+        embedding_backend = None
+    dreamer = Dreamer(
+        store,
+        config,
+        _make_provider(values),
+        ProviderConfig(model=values["model"]),
+        embedding_backend=embedding_backend,
+    )
     try:
         report = asyncio.run(dreamer.dream(commit=not args.dry_run))
     except RuntimeError as exc:
@@ -2083,13 +2149,13 @@ def code_command(args: argparse.Namespace) -> int:
         scope = ExecutionScope.for_workspace(session.workspace, deadline=time.monotonic() + args.seconds)
         try:
             if args.action in {"build", "reconcile"}:
-                status = await service.ensure_index(scope=scope, reconcile=True, audit=args.audit, detailed=False)
+                status = await service.ensure_index(scope=scope, reconcile=True, audit=args.audit, detailed=False, burst=True)
                 while not (status["catalog_complete"] and status["pending"] == 0 and not status.get("replay_pending")):
                     if (scope.remaining_budget() or 0) <= 0:
                         break
                     if status.get("stop_reason") == "index_disk_quota":
                         break
-                    status = await service.ensure_index(scope=scope, detailed=False)
+                    status = await service.ensure_index(scope=scope, detailed=False, burst=True)
                 status = {**await service.status(), **status}
                 print(json.dumps(status, ensure_ascii=False, indent=2))
                 return 0 if status["catalog_complete"] and status["pending"] == 0 and not status.get("replay_pending") else 2
@@ -2270,7 +2336,7 @@ def main(argv: list[str] | None = None) -> int:
     code_parser.add_argument("query", nargs="?", default="")
     code_parser.add_argument("--workspace", default=".")
     code_parser.add_argument("--path", default=".")
-    code_parser.add_argument("--kind", default="auto", choices=["auto", "path", "text", "symbol", "references", "calls", "imports", "inherits", "package_dependency", "build_dependency"])
+    code_parser.add_argument("--kind", default="auto", choices=["auto", "path", "text", "symbol", "references", "calls", "imports", "inherits", "package_dependency", "build_dependency", "semantic"])
     code_parser.add_argument("--seconds", type=float, default=60.0)
     code_parser.add_argument("--audit", action="store_true", help="Also hash unchanged files, in resumable batches.")
     code_parser.set_defaults(func=code_command)
@@ -2384,6 +2450,10 @@ def main(argv: list[str] | None = None) -> int:
     sessions_parser.add_argument("--session-dir", metavar="PATH", default=None)
     add_config_flag(sessions_parser)
     sessions_parser.set_defaults(func=sessions_command)
+
+    models_parser = subparsers.add_parser("models", help="Inspect or refresh the dynamic model catalog.")
+    models_parser.add_argument("action", nargs="?", default="list", choices=["list", "refresh"])
+    models_parser.set_defaults(func=models_command)
 
     dream_parser = subparsers.add_parser("dream", help="Consolidate memory (decay, merge, insights).")
     add_common(dream_parser)
@@ -2529,6 +2599,12 @@ def main(argv: list[str] | None = None) -> int:
         argv = ["chat", *argv]
 
     args = parser.parse_args(argv)
+    try:
+        from agent_core.tracing import configure_from_env
+
+        configure_from_env()  # no-op unless AGENT_TRACING + opentelemetry are present
+    except Exception:  # noqa: BLE001 - tracing must never gate startup
+        pass
     return args.func(args)
 
 

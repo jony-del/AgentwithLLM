@@ -15,7 +15,7 @@ from agent_core.context import (
     prepend_user_context,
 )
 from agent_core.memory import MemoryConfig
-from agent_core.models import Message
+from agent_core.models import LLMResult, Message, ToolCall
 from agent_core.providers.fake import FakeProvider
 from agent_core.react import ReActAgent, ReActConfig
 
@@ -410,7 +410,7 @@ class _StubRecord:
 class _StubRetriever:
     """Minimal recall seam: returns a fixed block, mirroring MemoryRetriever's shape."""
 
-    async def recall(self, query: str):
+    async def recall(self, query: str, *, touch: bool = True):
         return [_StubRecord()]  # non-empty so _recall injects
 
     @staticmethod
@@ -538,3 +538,53 @@ def test_current_date_line_shape() -> None:
 
     line = current_date_line()
     assert line == f"Today's date is {_dt.date.today().isoformat()}."
+
+
+class _ScriptedWriteProvider(FakeProvider):
+    def __init__(self, tool_calls):
+        super().__init__()
+        self._script = list(tool_calls)
+        self._count = 0
+
+    async def complete(self, messages, tools, config, stream=None, **kwargs):
+        self._count += 1
+        if self._script:
+            call = self._script.pop(0)
+            return LLMResult("working", tool_calls=[call], stop_reason="tool_use")
+        return await super().complete(messages, tools, config, stream, **kwargs)
+
+
+def _scoped_agent(tmp_path, provider):
+    workspace = tmp_path / "repo"
+    (workspace / "sub").mkdir(parents=True, exist_ok=True)
+    (workspace / "sub" / "AGENTS.md").write_text("SUBDIR-RULES-MARKER", encoding="utf-8")
+    (workspace / "sub" / "existing.txt").write_text("seed", encoding="utf-8")
+    agent = ReActAgent(
+        provider,
+        ReActConfig(run_dir=str(tmp_path / "runs"), permission="bypass"),
+        workspace=workspace,
+    )
+    return agent
+
+
+async def test_scoped_instructions_inject_on_write_without_prior_read(tmp_path: Path) -> None:
+    provider = _ScriptedWriteProvider([
+        ToolCall("write_text_file", {"path": "sub/new.txt", "content": "x"}, id="w1"),
+    ])
+    agent = _scoped_agent(tmp_path, provider)
+    result = await agent.run("create the file")
+    scoped = [m for m in result.messages if m.metadata.get("instruction_scope")]
+    assert scoped, "expected scoped instructions injected after write"
+    assert "SUBDIR-RULES-MARKER" in scoped[-1].content
+
+
+async def test_scoped_instructions_do_not_churn_on_repeat_reads(tmp_path: Path) -> None:
+    provider = _ScriptedWriteProvider([
+        ToolCall("read_text_file", {"path": "sub/existing.txt"}, id="r1"),
+        ToolCall("read_text_file", {"path": "sub/existing.txt"}, id="r2"),
+    ])
+    agent = _scoped_agent(tmp_path, provider)
+    result = await agent.run("read it twice")
+    scoped = [m for m in result.messages if m.metadata.get("instruction_scope")]
+    assert len(scoped) == 1, "identical rules must not be re-injected or moved"
+    assert "SUBDIR-RULES-MARKER" in scoped[0].content

@@ -222,3 +222,94 @@ def auto_compact_threshold(
         percentage_threshold = math.floor(effective * (pct / 100))
         return min(percentage_threshold, base)
     return base
+
+
+# Framing tokens charged per message (role/tags) on top of its content estimate.
+MESSAGE_OVERHEAD_TOKENS = 4
+
+# Blended chars/token ratios for :class:`UsageCalibratedEstimator`. CJK ideographs
+# tokenize far denser than Latin/code, so a single //4 ratio misjudges mixed text.
+DEFAULT_CJK_CHARS_PER_TOKEN = 1.5
+DEFAULT_OTHER_CHARS_PER_TOKEN = float(ROUGH_BYTES_PER_TOKEN)
+
+
+def _cjk_char_count(text: str) -> int:
+    """Count chars in the CJK ranges that tokenize near 1-2 chars/token."""
+    return sum(
+        1
+        for ch in text
+        if "\u3400" <= ch <= "\u4dbf" or "\u4e00" <= ch <= "\u9fff" or "\uf900" <= ch <= "\ufaff"
+    )
+
+
+class UsageCalibratedEstimator:
+    """Blended chars/token estimator corrected by observed API usage.
+
+    The flat ``//4`` ratio drifts badly on CJK or dense code. This estimator blends
+    per-class ratios (CJK vs other) and learns a global correction multiplier from
+    real ``usage.context_tokens`` readings (EMA), so the auto-compact gate tracks
+    true window usage within a couple of turns. Before any observation it is a
+    deterministic blended estimate; the multiplier is clamped so a garbage reading
+    can never blow the estimate away from the safe default.
+    """
+
+    def __init__(
+        self,
+        *,
+        cjk_chars_per_token: float = DEFAULT_CJK_CHARS_PER_TOKEN,
+        other_chars_per_token: float = DEFAULT_OTHER_CHARS_PER_TOKEN,
+        ema_alpha: float = 0.5,
+    ) -> None:
+        self.cjk_chars_per_token = max(0.5, float(cjk_chars_per_token))
+        self.other_chars_per_token = max(1.0, float(other_chars_per_token))
+        self.ema_alpha = min(1.0, max(0.05, float(ema_alpha)))
+        self._multiplier = 1.0
+        self._observations = 0
+
+    @property
+    def multiplier(self) -> float:
+        return self._multiplier
+
+    @property
+    def observations(self) -> int:
+        return self._observations
+
+    def _raw_text_estimate(self, text: str) -> float:
+        if not text:
+            return 0.0
+        cjk = _cjk_char_count(text)
+        other = len(text) - cjk
+        return cjk / self.cjk_chars_per_token + other / self.other_chars_per_token
+
+    def estimate_text(self, text: str) -> int:
+        return math.ceil(self._raw_text_estimate(text) * self._multiplier)
+
+    def estimate_messages(self, messages: Iterable["Message"]) -> int:
+        raw = sum(
+            self._raw_text_estimate(message.content) + MESSAGE_OVERHEAD_TOKENS
+            for message in messages
+        )
+        return math.ceil(raw * self._multiplier)
+
+    def calibrate(self, messages: Iterable["Message"], actual_prompt_tokens: int) -> None:
+        """Fold one real ``usage.context_tokens`` reading into the multiplier.
+
+        ``messages`` must be the exact request payload the reading belongs to.
+        Outlier ratios (provider accounting quirks, mid-turn mutations) are clamped
+        before they reach the EMA, and the multiplier itself is pinned to
+        ``[0.5, 2.5]`` so estimates stay within a sane band of the default.
+        """
+        materialized = list(messages)
+        raw = sum(
+            self._raw_text_estimate(message.content) + MESSAGE_OVERHEAD_TOKENS
+            for message in materialized
+        )
+        if raw <= 0 or actual_prompt_tokens <= 0:
+            return
+        ratio = min(4.0, max(0.25, actual_prompt_tokens / raw))
+        if self._observations == 0:
+            multiplier = ratio
+        else:
+            multiplier = (1.0 - self.ema_alpha) * self._multiplier + self.ema_alpha * ratio
+        self._multiplier = min(2.5, max(0.5, multiplier))
+        self._observations += 1

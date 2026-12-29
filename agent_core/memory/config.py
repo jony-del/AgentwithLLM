@@ -96,10 +96,20 @@ class MemoryConfig:
     recall_k: int = 5
     content_budget_bytes: int = 64 * 1024
     retrieval: MemoryRetrievalConfig | None = None
+    # Recall-driven access signal feeding the dreaming forgetting curve. Throttled
+    # to one durable write per memory per session by the retriever.
+    recall_touch: bool = True
 
     auto_extract: bool = True
     team_auto_extract: bool = False
     dedup_threshold: float = 0.85
+    # Two-level semantic duplicate judgement (extraction dedup + dreaming merge):
+    # embedding cosine >= semantic_dedup_threshold nominates a candidate pair, then
+    # lexical overlap >= semantic_dedup_confirm must confirm it. Falls back to
+    # lexical-only when no embedding backend is installed.
+    semantic_dedup: bool = True
+    semantic_dedup_threshold: float = 0.92
+    semantic_dedup_confirm: float = 0.5
     extraction_dead_letter_limit: int = 1000
 
     forget_threshold: float = 0.15

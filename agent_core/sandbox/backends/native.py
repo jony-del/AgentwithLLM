@@ -27,8 +27,8 @@ class NativeBackend(SandboxBackend):
     name = "native"
     tier = SandboxTier.NATIVE
 
-    def __init__(self) -> None:
-        self._strategy: SandboxBackend = _select_native_strategy()
+    def __init__(self, config: SandboxConfig | None = None) -> None:
+        self._strategy: SandboxBackend = _select_native_strategy(config)
 
     @property
     def strategy(self) -> SandboxBackend:
@@ -54,9 +54,15 @@ class NativeBackend(SandboxBackend):
         return self._strategy.wrap(spec, shell, config=config, workspace=workspace)
 
 
-def _select_native_strategy() -> SandboxBackend:
+def _select_native_strategy(config: SandboxConfig | None = None) -> SandboxBackend:
     if sys.platform == "darwin":
         return SeatbeltBackend()
     if sys.platform.startswith("linux"):
         return BubblewrapBackend()
+    if sys.platform == "win32" and getattr(config, "native_backend", "auto") == "job":
+        # Explicit opt-in: Job Object containment (real process/resource isolation;
+        # Low-IL write isolation only with windows_low_integrity).
+        from agent_core.sandbox.backends.windows_native import WindowsNativeBackend
+
+        return WindowsNativeBackend()
     return NoopBackend()

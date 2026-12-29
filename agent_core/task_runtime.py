@@ -15,7 +15,7 @@ from agent_core.recovery_paths import native_path
 
 TaskStatus = Literal["running", "completed", "unverified", "blocked", "failed", "cancelled"]
 _IGNORED = frozenset({".git", ".venv", "venv", "node_modules", "__pycache__", ".pytest_cache",
-                      ".mypy_cache", ".ruff_cache"})
+                      ".mypy_cache", ".ruff_cache", ".hypothesis"})
 _ROOT_STATE = frozenset({".polaris", ".polaris-worktrees", "runs", "memory", "tmp", "swebench_runs"})
 
 

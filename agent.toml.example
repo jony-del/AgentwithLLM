@@ -17,6 +17,9 @@
 
 # --- Top-level scalars -------------------------------------------------------
 model = "claude-opus-4-8"
+# fallbacks: ordered transient-failure failover legs; each entry is
+# "provider" or "provider:model" (the leg gets its own model id).
+# fallbacks = ["openai-compat:gpt-5.2"]
 permission = "default"        # canonical: default | acceptedits | plan | auto | dontask | bypass
 # Compatibility aliases accepted on input: acceptEdits | dontAsk | bypassPermissions
 # Live chat: /permissions opens the six-mode picker; /permissions <mode> switches
@@ -43,6 +46,20 @@ effort = "high"
 #   --thinking-budget N  enable Claude extended thinking with an N-token budget
 # Permission prompts in the live UI accept: y (once) / a (always this session) / n (deny).
 
+# --- Durable task execution -------------------------------------------------
+# Opt-in topological plan executor. off (default): the model drives plan steps
+# one turn at a time. advisory: execute_plan may report ready steps and parallel
+# batches. auto: it may also run non-overlapping ready steps in worktree-isolated
+# sub-agents and merge their change bundles back (checkpointed; conflicts block).
+[task]
+scheduler_mode = "off"
+
+# --- Cost estimation ------------------------------------------------------
+# Per-token USD prices for /cost and the run journal's estimated_cost_usd.
+# Bundled defaults cover the Claude/GPT families; override per model id here.
+#[pricing]
+#"claude-opus-4-8" = [0.000015, 0.000075]
+
 # --- Cross-conversation memory ----------------------------------------------
 # The whole table is optional. `enabled` here can be overridden by AGENT_MEMORY
 # or the --memory / --no-memory CLI flag; the numeric tunables below are only
@@ -57,11 +74,21 @@ enabled = true               # turn recall + extraction on by default
 # Recall output and whole-passage context budget.
 recall_k = 5                  # how many memories to inject per run
 content_budget_bytes = 65536
+# Record one durable access per memory per session on recall, feeding the
+# dreaming forgetting curve (throttled; disable to make recall read-only).
+recall_touch = true
 
 # Extraction: distilling durable memories after a run.
 auto_extract = true           # extract automatically when a run completes
 team_auto_extract = false      # team memory requires explicit writes by default
 dedup_threshold = 0.85        # skip a new memory this similar to an existing one
+# Two-level semantic duplicate judgement (extraction dedup + dreaming merge):
+# the embedding backend nominates paraphrase candidates by cosine, a lexical
+# overlap check confirms them, and differing numeric values veto the pair.
+# Falls back to lexical-only when no embedding models are installed.
+semantic_dedup = true
+semantic_dedup_threshold = 0.92
+semantic_dedup_confirm = 0.5
 # Permanent invalid/secret-bearing model items are skipped independently. Their
 # content-free diagnostics share the cursor's atomic state commit and stay bounded.
 extraction_dead_letter_limit = 1000
@@ -653,6 +680,12 @@ backend = "auto"                       # isolation tier: "auto" (container→nat
                                        #   (podman/docker), or "vm" (Hyper-V/Kata/Lima).
                                        #   "auto" never auto-selects "vm".
 fail_if_unavailable = true             # failed probes refuse startup (fail-closed)
+native_backend = "auto"                # Windows only: "job" opts into Job Object
+                                       #   containment (process limits + tree teardown);
+                                       #   "auto" keeps the honest no-op there.
+windows_low_integrity = false          # with native_backend="job": drop children to Low
+                                       #   integrity so writes outside the labeled workspace
+                                       #   are denied (workspace gets an icacls Low label).
 auto_allow_command_if_sandboxed = false # skip the permission prompt when a command WILL be
                                        #   sandboxed. Default false (decision D4): the sandbox
                                        #   is one layer, not a substitute for confirmation.
@@ -720,6 +753,17 @@ enabled = true
 strict_versions = false                # require verified reads for all existing-file edits
 maintain = true                        # background build/reconcile in agent sessions; `polaris code build` works regardless
 watch = true                           # optional watchdog OS events; periodic reconciliation is the fallback
+watch_recursive = true                 # one recursive root watch (VCS/dependency dirs denied);
+                                       #   false restores legacy per-directory scheduling
+watch_max_dirs = 512                   # per-directory watch budget when watch_recursive=false;
+                                       #   deeper directories fall back to periodic reconciliation
+build_workers = 0                      # parallel parse workers for large builds:
+                                       #   0 = auto (min(cpu-1, 8)), 1 = serial, N = explicit pool
+fts_max_file_bytes = 0                 # skip FTS content for files larger than this;
+                                       #   0 = index everything (symbols/edges always extracted)
+semantic_index = false                 # embed symbol/file chunks (memory BGE-M3) after the
+                                       #   structural build; enables code_search kind="semantic"
+semantic_max_mb = 256                  # byte cap on the embedding store
 reconcile_seconds = 60.0
 query_seconds = 5.0                    # shared across retrieval and fallbacks; hard per-call maintenance budget
 maintenance_seconds = 0.25             # soft slice; an admitted file may finish under query_seconds

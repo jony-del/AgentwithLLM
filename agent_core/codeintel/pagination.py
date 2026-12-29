@@ -13,6 +13,9 @@ class SearchPosition:
     line: int = 0
     fact: int = 0
     file_complete: bool = False
+    # Offset into the relevance-ranked candidate window (0 = unranked path-order
+    # resume). Ranked pagination re-ranks the same window and skips by offset.
+    ranked: int = 0
 
     def cursor(self, *, query: str, generation: int, kind: str, modules: tuple[str, ...]) -> str:
         value = {"version": 2, "query": query, "generation": generation, "kind": kind,
@@ -30,6 +33,7 @@ def decode_cursor(raw: str, query: str) -> tuple[SearchPosition, dict[str, Any]]
         position = SearchPosition(**value["position"])
         if (not isinstance(position.path, str) or type(position.line) is not int or position.line < 0
                 or type(position.fact) is not int or position.fact < 0 or type(position.file_complete) is not bool
+                or type(position.ranked) is not int or position.ranked < 0
                 or type(value["generation"]) is not int or not isinstance(value["modules"], list)
                 or any(not isinstance(m, str) for m in value["modules"])):
             raise ValueError("invalid cursor fields")

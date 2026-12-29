@@ -11,6 +11,7 @@ from agent_core.execution import ExecutionScope, current_execution_scope
 from agent_core.memory.config import MemoryConfig
 from agent_core.memory.models import MEMORY_KINDS, MemoryRecord
 from agent_core.memory.security import SecretDetectedError, require_secret_free
+from agent_core.memory.semantic import SemanticDeduper
 from agent_core.memory.text import lexical_relevance, tokenize
 from agent_core.models import Message
 from agent_core.providers.base import LLMProvider, ProviderConfig, _supports_scope
@@ -82,11 +83,13 @@ class MemoryExtractor:
         store: ExtractionStore,
         config: MemoryConfig | None = None,
         provider_config: ProviderConfig | None = None,
+        embedding_backend: Any | None = None,
     ) -> None:
         self.provider = provider
         self.store = store
         self.config = config or MemoryConfig()
         self.provider_config = provider_config or ProviderConfig()
+        self._deduper = SemanticDeduper.from_config(embedding_backend, self.config)
         self._cursor_uuid: str | None = None
         self._cursor_by_key: dict[str, str] = {}
         self._dead_letters: list[dict[str, Any]] = []
@@ -488,10 +491,15 @@ class MemoryExtractor:
         return converter(document) if converter is not None else None
 
     def _is_duplicate(self, content: str) -> bool:
+        existing = [record.content for record in self.store.all()]
+        if self._deduper is not None:
+            return self._deduper.is_duplicate(
+                content, existing, lexical_threshold=self.config.dedup_threshold
+            )
         tokens = tokenize(content)
         return any(
-            lexical_relevance(tokens, tokenize(existing.content)) >= self.config.dedup_threshold
-            for existing in self.store.all()
+            lexical_relevance(tokens, tokenize(text)) >= self.config.dedup_threshold
+            for text in existing
         )
 
     @staticmethod

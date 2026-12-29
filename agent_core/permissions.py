@@ -162,6 +162,22 @@ class PermissionPolicy:
         context: PermissionContext | None = None,
     ) -> PermissionResult:
         """Evaluate one call using the documented deterministic permission order."""
+        from agent_core.tracing import span as _trace_span
+
+        with _trace_span("permission.evaluate", tool=tool.name, mode=str(self.mode.value)) as trace_span:
+            result = await self._evaluate(tool, tool_call, context=context)
+            trace_span.set_attribute("decision", str(result.behavior.value))
+            trace_span.set_attribute("source", str(result.decision_source.value))
+            return result
+
+    async def _evaluate(
+        self,
+        tool: "Tool",
+        tool_call: "ToolCall | None" = None,
+        *,
+        context: PermissionContext | None = None,
+    ) -> PermissionResult:
+        """Permission-order evaluation body; see :meth:`evaluate` for the traced entry."""
         arguments = dict(tool_call.arguments) if tool_call is not None else {}
         reload_error = self.refresh_managed_policy()
         if reload_error is not None:

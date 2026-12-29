@@ -400,9 +400,18 @@ class OpenAIResponsesProvider(LLMProvider):
     def _parse_usage(usage_raw: Any) -> TokenUsage | None:
         if not isinstance(usage_raw, dict):
             return None
+        input_total = int(usage_raw.get("input_tokens") or 0)
+        details = usage_raw.get("input_tokens_details")
+        cached = 0
+        if isinstance(details, dict):
+            cached = int(details.get("cached_tokens") or 0)
+        # ``input_tokens`` includes the cached prefix; split it so context_tokens
+        # (non-cached input + cache read) stays exact and cache hits are visible.
+        cached = min(max(0, cached), max(0, input_total))
         return TokenUsage(
-            input_tokens=int(usage_raw.get("input_tokens") or 0),
+            input_tokens=max(0, input_total - cached),
             output_tokens=int(usage_raw.get("output_tokens") or 0),
+            cache_read_input_tokens=cached,
         )
 
     @staticmethod

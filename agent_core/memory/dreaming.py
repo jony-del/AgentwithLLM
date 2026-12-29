@@ -9,6 +9,7 @@ from agent_core.memory.config import MemoryConfig
 from agent_core.memory.extraction import MEMORY_EXTRACTION_MARKER, parse_memory_items
 from agent_core.memory.models import MemoryRecord, DreamReport
 from agent_core.memory.security import scan_secrets
+from agent_core.memory.semantic import SemanticDeduper, cosine, has_value_conflict
 from agent_core.memory.text import lexical_relevance, tokenize
 from agent_core.models import Message
 from agent_core.providers.base import LLMProvider, ProviderConfig, _supports_scope
@@ -45,11 +46,13 @@ class Dreamer:
         config: MemoryConfig | None = None,
         provider: LLMProvider | None = None,
         provider_config: ProviderConfig | None = None,
+        embedding_backend: Any | None = None,
     ) -> None:
         self.store = store
         self.config = config or MemoryConfig()
         self.provider = provider
         self.provider_config = provider_config or ProviderConfig()
+        self._deduper = SemanticDeduper.from_config(embedding_backend, self.config)
 
     async def dream(self, *, commit: bool = True, scope: ExecutionScope | None = None) -> DreamReport:
         """Run the consolidation pass and return a report.
@@ -121,15 +124,24 @@ class Dreamer:
     def _merge_duplicates(self, records: list[MemoryRecord], report: DreamReport) -> list[MemoryRecord]:
         merged: list[MemoryRecord] = []
         consumed: set[str] = set()
-        for record in records:
+        contents = [record.content for record in records]
+        vectors = self._deduper.embed_all(contents) if self._deduper is not None else None
+        for index, record in enumerate(records):
             if record.id in consumed:
                 continue
             cluster = [record]
             tokens = tokenize(record.content)
-            for other in records:
-                if other.id == record.id or other.id in consumed:
+            record_vector = vectors[index] if vectors is not None else None
+            for other_index, other in enumerate(records):
+                if other_index <= index or other.id in consumed:
                     continue
-                if lexical_relevance(tokens, tokenize(other.content)) >= self.config.merge_threshold:
+                if self._is_merge_veto(record, other, record_vector, vectors, other_index):
+                    report.details.append(
+                        "merge vetoed (conflicting values): "
+                        f"{self._preview(record.content)} <-> {self._preview(other.content)}"
+                    )
+                    continue
+                if self._pair_duplicate(record, other, tokens, record_vector, vectors, other_index):
                     cluster.append(other)
                     consumed.add(other.id)
             if len(cluster) == 1:
@@ -141,6 +153,43 @@ class Dreamer:
                 f"merged {len(cluster)} memories -> {self._preview(cluster[0].content)}"
             )
         return merged
+
+    def _pair_duplicate(
+        self,
+        record: MemoryRecord,
+        other: MemoryRecord,
+        tokens: set[str],
+        record_vector: Any,
+        vectors: list[Any] | None,
+        other_index: int,
+    ) -> bool:
+        """Near-duplicate test for one pair: lexical fast path, then semantic two-level."""
+        if lexical_relevance(tokens, tokenize(other.content)) >= self.config.merge_threshold:
+            return True
+        if self._deduper is None or record_vector is None or vectors is None:
+            return False
+        return self._deduper.is_duplicate(
+            record.content,
+            [other.content],
+            lexical_threshold=self.config.merge_threshold,
+            vectors=[vectors[other_index]],
+            candidate_vector=record_vector,
+        )
+
+    def _is_merge_veto(
+        self,
+        record: MemoryRecord,
+        other: MemoryRecord,
+        record_vector: Any,
+        vectors: list[Any] | None,
+        other_index: int,
+    ) -> bool:
+        """Veto fusing semantically-near texts that disagree on numeric values."""
+        if self._deduper is None or record_vector is None or vectors is None:
+            return False
+        if not has_value_conflict(record.content, other.content):
+            return False
+        return cosine(record_vector, vectors[other_index]) >= self._deduper.threshold
 
     @staticmethod
     def _fuse(cluster: list[MemoryRecord]) -> MemoryRecord:
@@ -208,12 +257,19 @@ class Dreamer:
                 report.quarantined += 1
                 report.details.append("insight quarantined: secret_detected")
                 continue
-            tokens = tokenize(content)
-            if any(
-                lexical_relevance(tokens, tokenize(record.content)) >= self.config.dedup_threshold
-                for record in existing + insights
-            ):
-                continue
+            existing_texts = [record.content for record in existing + insights]
+            if self._deduper is not None:
+                if self._deduper.is_duplicate(
+                    content, existing_texts, lexical_threshold=self.config.dedup_threshold
+                ):
+                    continue
+            else:
+                tokens = tokenize(content)
+                if any(
+                    lexical_relevance(tokens, tokenize(text)) >= self.config.dedup_threshold
+                    for text in existing_texts
+                ):
+                    continue
             insights.append(
                 MemoryRecord(
                     content=content,

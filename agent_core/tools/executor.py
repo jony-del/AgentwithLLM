@@ -12,6 +12,7 @@ from pathlib import Path, PurePath
 
 from jsonschema import Draft202012Validator
 
+from agent_core import tracing
 from agent_core.hooks import HookContext, HookEvent, HookOutcome, HookPipeline
 from agent_core.models import Message, ToolCall, ToolResult
 from agent_core.permission_audit import (
@@ -180,12 +181,14 @@ class ToolExecutor:
         if type(prepared.tool).run is not Tool.run:
             # Async-native tool (spawns child agents): run on the loop so concurrent
             # children share one event loop and the provider gate bounds API calls.
-            result = await self._await_tool(prepared, execution_context)
+            with tracing.span("tool.execute", tool=prepared.tool.name):
+                result = await self._await_tool(prepared, execution_context)
         else:
             # Ordinary blocking tool: the default Tool.run offloads _invoke to a
             # worker thread; the semaphore keeps the previous thread ceiling.
             async with sync_semaphore:
-                result = await self._await_tool(prepared, execution_context)
+                with tracing.span("tool.execute", tool=prepared.tool.name):
+                    result = await self._await_tool(prepared, execution_context)
         if prepared.policy.safety is ExecutionSafety.TRANSACTIONAL and result.ok:
             result = replace(
                 result,

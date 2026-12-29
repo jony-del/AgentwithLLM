@@ -224,6 +224,14 @@ class TeammateSpawnTool(SessionAwareMixin, Tool):
                 "enum": ["none", "user", "project", "local"],
                 "description": "Optional stable memory for this named teammate; defaults to none.",
             },
+            "resident": {
+                "type": "boolean",
+                "description": (
+                    "Keep the teammate alive after its first turn: it polls its inbox and "
+                    "runs one turn per message until teammate_release. Combine with "
+                    "run_in_background so the leader is not blocked."
+                ),
+            },
         },
         "required": ["team_id", "name", "role"],
     }
@@ -281,13 +289,15 @@ class TeammateSpawnTool(SessionAwareMixin, Tool):
         memory = str(arguments.get("memory", "none"))
         if memory not in {"none", "user", "project", "local"}:
             memory = "none"
+        resident = bool(arguments.get("resident", False))
         try:
             parameters = inspect.signature(factory).parameters
             factory_call = cast(Callable[..., Awaitable[str]], factory)
             manager = self.session.background_tasks
             if manager is not None and manager.config.enabled:
                 from agent_core.background_tasks import AgentTaskOutcome
-                args = ((team_id, name, role, task_id, preset, model, isolation, memory) if len(parameters) >= 8
+                args = ((team_id, name, role, task_id, preset, model, isolation, memory, resident) if len(parameters) >= 9
+                        else (team_id, name, role, task_id, preset, model, isolation, memory) if len(parameters) >= 8
                         else (team_id, name, role, task_id, preset, model, isolation) if len(parameters) >= 7
                         else (team_id, name, role, task_id, preset, model))
 
@@ -300,13 +310,17 @@ class TeammateSpawnTool(SessionAwareMixin, Tool):
                 record = await manager.start_agent("teammate", f"{name}: {role}", operation,
                     background=bool(arguments.get("run_in_background", False)),
                     metadata={"team_id": team_id, "team_task_id": task_id, "teammate": name,
-                              "preset": preset, "model": model, "isolation": isolation})
+                              "preset": preset, "model": model, "isolation": isolation,
+                              "memory": memory, "resident": resident,
+                              "spawn_args": [team_id, name, role, task_id, preset, model, isolation, memory, resident]})
                 released = await manager.await_agent(record, self.session.should_background)
                 return ToolResult(self.name, f"Background teammate {record.id} is running; completion will be notified."
                     if released else record.result, ok=released or record.state == "completed",
                     metadata={**record.metadata, "background_task_id": record.id, "state": record.state})
             answer = (
-                await factory_call(team_id, name, role, task_id, preset, model, isolation, memory)
+                await factory_call(team_id, name, role, task_id, preset, model, isolation, memory, resident)
+                if len(parameters) >= 9
+                else await factory_call(team_id, name, role, task_id, preset, model, isolation, memory)
                 if len(parameters) >= 8
                 else await factory_call(team_id, name, role, task_id, preset, model, isolation)
                 if len(parameters) >= 7
@@ -325,6 +339,7 @@ class TeammateSpawnTool(SessionAwareMixin, Tool):
                 "model": model,
                 "isolation": isolation,
                 "memory": memory,
+                "resident": resident,
             },
         )
 
@@ -519,3 +534,46 @@ class TeamMessageSendTool(SessionAwareMixin, Tool):
         except Exception as exc:  # noqa: BLE001
             return _team_error(self.name, exc)
         return ToolResult(self.name, _render(message), metadata={"team_id": team_id, "message_id": message["id"]})
+
+
+@builtin_tool
+class TeammateReleaseTool(SessionAwareMixin, Tool):
+    name = "teammate_release"
+    description = (
+        "Release a resident teammate so it finishes its current work and exits. "
+        "No-op for non-resident teammates."
+    )
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "team_id": {"type": "string", "description": "Team id; defaults to the current team."},
+            "name": {"type": "string", "description": "Resident teammate name to release."},
+        },
+        "required": ["name"],
+    }
+    risk = ToolRisk.WRITE
+
+    async def check_permissions(
+        self, arguments: dict[str, Any], context: PermissionContext
+    ) -> PermissionResult:
+        return _team_side_effect_permission(
+            self.name, arguments, context, "releasing a resident teammate ends its work loop"
+        )
+
+    def concurrency_spec(self, arguments: dict[str, object]) -> ConcurrencySpec:
+        team_id = _team_id(arguments, self.session.team_id)
+        name = str(arguments.get("name", "")).strip()
+        return ConcurrencySpec((ResourceLock("team", f"{team_id or '_'}/members/{name}", "write"),))
+
+    async def run(self, arguments: dict[str, object]) -> ToolResult:
+        store = _store(self.name, self.session.team_store)
+        if isinstance(store, ToolResult):
+            return store
+        team_id = _team_id(arguments, self.session.team_id)
+        name = str(arguments.get("name", "")).strip()
+        try:
+            await store.set_member_state(team_id, name, released=True)
+        except Exception as exc:  # noqa: BLE001
+            return _team_error(self.name, exc)
+        return ToolResult(self.name, _render({"released": name, "team_id": team_id}),
+                          metadata={"team_id": team_id})

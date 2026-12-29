@@ -84,3 +84,54 @@ def builtin_programmatic_skills() -> list[Skill]:
     """Build all registered programmatic skills (triggers discovery on first call)."""
     discover()
     return [factory() for factory in _PROGRAMMATIC]
+
+
+def discover_external(dirs: list[Path]) -> list[Skill]:
+    """Load third-party programmatic skills from plain skill directories.
+
+    A ``<name>.py`` file in any listed directory is imported in isolation; every
+    factory it registers with ``@programmatic_skill`` becomes a skill with
+    ``disable_model_invocation`` forced on and ``trust_tier="community"`` —
+    third-party Python never runs on the model's initiative. Import failures are
+    logged and skipped (a bad skill file degrades, never sinks loading).
+    """
+    import importlib.util
+    import logging
+    from dataclasses import replace
+
+    logger = logging.getLogger(__name__)
+    skills: list[Skill] = []
+    for directory in dirs:
+        try:
+            candidates = sorted(directory.glob("*.py")) if directory.is_dir() else []
+        except OSError:
+            continue
+        for path in candidates:
+            if path.name.startswith("_"):
+                continue
+            before = len(_PROGRAMMATIC)
+            try:
+                module_name = f"agent_core_external_skill_{path.stem}_{abs(hash(path)) & 0xFFFF:x}"
+                spec = importlib.util.spec_from_file_location(module_name, path)
+                if spec is None or spec.loader is None:
+                    continue
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+            except Exception:  # noqa: BLE001 - one bad skill file never sinks loading
+                logger.warning("programmatic skill %s failed to import", path, exc_info=True)
+                # Roll back any factories the failed module half-registered.
+                del _PROGRAMMATIC[before:]
+                continue
+            for factory in list(_PROGRAMMATIC[before:]):
+                try:
+                    skill = factory()
+                except Exception:  # noqa: BLE001 - a bad factory is skipped, not fatal
+                    logger.warning("programmatic skill factory in %s failed", path, exc_info=True)
+                    continue
+                skills.append(
+                    replace(skill, disable_model_invocation=True, trust_tier="community", source_path=path)
+                )
+            # External factories are built once here; they must NOT stay in the global
+            # registry that builtin_programmatic_skills() serves to every agent.
+            del _PROGRAMMATIC[before:]
+    return skills

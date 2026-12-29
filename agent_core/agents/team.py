@@ -166,6 +166,18 @@ class TeamStore:
     async def read_events(self, team_id: str, limit: int = 20) -> list[dict[str, Any]]:
         return await asyncio.to_thread(self._read_events_sync, team_id, limit)
 
+    async def set_member_state(self, team_id: str, name: str, **fields: Any) -> dict[str, Any]:
+        def call() -> dict[str, Any]:
+            return self._set_member_state_sync(team_id, name, **fields)
+
+        return await asyncio.to_thread(call)
+
+    async def member_state(self, team_id: str, name: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self._member_state_sync, team_id, name)
+
+    async def is_released(self, team_id: str, name: str) -> bool:
+        return bool((await self.member_state(team_id, name)).get("released"))
+
     async def delete_team(self, team_id: str) -> None:
         await asyncio.to_thread(self._delete_team_sync, team_id)
 
@@ -425,6 +437,29 @@ class TeamStore:
             raise TeamError(f"unknown team: {team_id}")
         with FileLock(root / f".{team_id}.delete.lock"):
             shutil.rmtree(directory)
+
+    def _set_member_state_sync(self, team_id: str, name: str, **fields: Any) -> dict[str, Any]:
+        """Update bounded residency fields on a member record (resident/released)."""
+        name = self._validate_agent_name(name)
+        allowed = {"resident", "released"}
+        unknown = set(fields) - allowed
+        if unknown:
+            raise TeamError("unsupported member state fields: " + ", ".join(sorted(unknown)))
+        path = self._team_file(team_id)
+        with FileLock(self._lock_file(path)):
+            team = self._read_json(path)
+            members = team.setdefault("members", {})
+            if name not in members:
+                raise TeamError(f"unknown member: {name}")
+            members[name].update({key: bool(value) for key, value in fields.items()})
+            members[name]["updated_at"] = time.time()
+            team["updated_at"] = time.time()
+            self._write_json(path, team)
+        return team
+
+    def _member_state_sync(self, team_id: str, name: str) -> dict[str, Any]:
+        team = self._get_team_sync(team_id)
+        return dict(team.get("members", {}).get(name, {}))
 
     # --- path helpers ------------------------------------------------------
 

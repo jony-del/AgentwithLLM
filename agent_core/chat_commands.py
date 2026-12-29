@@ -230,8 +230,19 @@ async def _cmd_cost(agent: "ReActAgent", ui: AgentUI, args: str, history: list[M
     print(f"  input tokens   {inp:,}")
     print(f"  output tokens  {out:,}")
     print(f"  total tokens   {inp + out:,}")
+    cache_read = getattr(agent, "_session_cache_read_tokens", 0)
+    cache_write = getattr(agent, "_session_cache_creation_tokens", 0)
+    if cache_read or cache_write:
+        print(f"  cache read     {cache_read:,}")
+        print(f"  cache write    {cache_write:,}")
     print(f"  duration       {elapsed:.0f}s")
-    print("  (token usage, not billed cost — no pricing table is configured)")
+    from agent_core.pricing import format_usd
+
+    cost = agent.estimated_session_cost()
+    if cost is not None:
+        print(f"  estimated cost {format_usd(cost)} (bundled/[pricing] table; invoice is authoritative)")
+    else:
+        print(f"  (no price known for model {agent.config.model!r}; add it under [pricing] in agent.toml)")
     return ChatTurn()
 
 

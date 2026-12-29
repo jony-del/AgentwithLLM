@@ -345,6 +345,18 @@ def resolve_output_config(config_file: str | Path = "agent.toml") -> "OutputLimi
     return OutputLimitConfig.from_dict(table if isinstance(table, dict) else None)
 
 
+def resolve_task_config(config_file: str | Path = "agent.toml") -> dict[str, str]:
+    """Resolve the ``[task]`` toml table (durable task execution knobs).
+
+    ``scheduler_mode``: off (default; model drives plan steps per turn),
+    advisory (execute_plan may report ready steps/batches), auto (it may also
+    execute non-overlapping steps in worktree-isolated sub-agents and merge).
+    """
+    table = load_agent_toml(config_file).get("task")
+    mode = str(table.get("scheduler_mode", "off")) if isinstance(table, dict) else "off"
+    return {"scheduler_mode": mode if mode in {"off", "advisory", "auto"} else "off"}
+
+
 def resolve_tool_use_summary_config(
     config_file: str | Path = "agent.toml",
 ) -> "ToolUseSummaryConfig":

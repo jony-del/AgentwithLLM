@@ -292,3 +292,65 @@ async def test_claude_streaming_usage_parse() -> None:
     assert result.usage.cache_creation_input_tokens == 10
     assert result.usage.output_tokens == 27
     assert result.usage.context_tokens == 500 + 40 + 10
+
+
+# --- Usage-calibrated estimator ----------------------------------------------
+
+
+def test_calibrated_estimator_blends_cjk_and_latin() -> None:
+    estimator = tokens.UsageCalibratedEstimator()
+    # 150 CJK chars at 1.5 chars/token -> 100 tokens (+overhead), far above //4.
+    cjk_estimate = estimator.estimate_text("汉" * 150)
+    assert 95 <= cjk_estimate <= 105
+    latin_estimate = estimator.estimate_text("x" * 400)
+    assert 95 <= latin_estimate <= 105
+    mixed = estimator.estimate_text("汉" * 150 + "x" * 400)
+    assert mixed >= cjk_estimate + latin_estimate - 1
+
+
+def test_calibrated_estimator_message_overhead() -> None:
+    estimator = tokens.UsageCalibratedEstimator()
+    empty = estimator.estimate_messages([])
+    assert empty == 0
+    one = estimator.estimate_messages([Message("user", "x" * 40)])
+    # 10 content tokens + per-message framing overhead.
+    assert one == 10 + tokens.MESSAGE_OVERHEAD_TOKENS
+
+
+def test_calibrated_estimator_learns_from_usage() -> None:
+    estimator = tokens.UsageCalibratedEstimator()
+    messages = [Message("user", "x" * 400)]
+    before = estimator.estimate_messages(messages)
+    # True usage is double the blended default -> multiplier climbs toward 2x.
+    for _ in range(5):
+        estimator.calibrate(messages, before * 2)
+    after = estimator.estimate_messages(messages)
+    assert after > int(before * 1.8)
+    assert estimator.observations == 5
+
+
+def test_calibrated_estimator_multiplier_is_clamped() -> None:
+    estimator = tokens.UsageCalibratedEstimator()
+    messages = [Message("user", "x" * 400)]
+    estimator.calibrate(messages, 10**9)
+    assert estimator.multiplier <= 2.5
+    estimator.calibrate(messages, 1)
+    assert estimator.multiplier >= 0.5
+
+
+def test_calibrated_estimator_ignores_garbage_readings() -> None:
+    estimator = tokens.UsageCalibratedEstimator()
+    estimator.calibrate([], 1000)
+    estimator.calibrate([Message("user", "x" * 40)], 0)
+    assert estimator.observations == 0
+    assert estimator.multiplier == 1.0
+
+
+async def test_agent_calibrates_estimator_from_provider_usage(tmp_path) -> None:
+    from agent_core.react import ReActAgent, ReActConfig
+    from agent_core.providers.fake import FakeProvider
+
+    agent = ReActAgent(FakeProvider(), ReActConfig(run_dir=str(tmp_path)))
+    await agent.run("hello world, this is a simple calibration smoke test")
+    assert agent._token_calibrator.observations >= 1
+    assert 0.5 <= agent._token_calibrator.multiplier <= 2.5

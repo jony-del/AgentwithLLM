@@ -38,6 +38,9 @@ class CodeHit:
     truncated: bool = False
     next_start_line: int | None = None
     symbol: dict[str, Any] | None = None
+    # Relevance score when the query ran with ranking enabled (higher = better);
+    # None for unranked/legacy query paths. Opaque: compare, don't interpret.
+    score: float | None = None
 
 
 def symbol_reference(version: FileVersion, qualified: str, kind: str, start: int, end: int,
@@ -99,6 +102,14 @@ class SearchRequest:
     cursor: str | None = None
     direction: str = "incoming"
     expand_scope: bool = False
+    # Relevance-rank the candidate window before emitting (default on). Disable
+    # to get the legacy deterministic path order back.
+    rank: bool = True
+    # Treat a multi-word query as ANY-term matching (FTS "t1" OR "t2", line
+    # matcher matches any term) instead of the default exact-phrase semantics.
+    # Internal knob for the hybrid lexical arm; natural-language queries rarely
+    # appear as contiguous phrases in code.
+    terms_any: bool = False
 
 
 @dataclass(frozen=True, slots=True)

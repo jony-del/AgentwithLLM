@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import sqlite3
 import time
@@ -863,6 +864,9 @@ class RepositoryMemoryRetriever:
         )
         self.last_trace = RetrievalTrace()
         self.last_metrics: dict[str, object] = {}
+        # Per-session throttle: each recalled memory is touched at most once, so the
+        # durable access signal cannot be churned by repeated hits (mistaken or not).
+        self._touched_ids: set[str] = set()
 
     async def recall(
         self,
@@ -871,7 +875,6 @@ class RepositoryMemoryRetriever:
         *,
         touch: bool = False,
     ) -> list[MemorySearchHit]:
-        del touch
         limit = self.config.recall_k if k is None else max(0, k)
         request = MemorySearchRequest.from_values(query, limit=limit)
         timeout = (self.config.retrieval or MemoryRetrievalConfig()).timeout_seconds
@@ -889,7 +892,23 @@ class RepositoryMemoryRetriever:
             return []
         self.last_trace = self.engine.last_trace
         self.last_metrics = self.last_trace.to_dict()
+        if touch:
+            await self._touch_hits(hits)
         return hits
+
+    async def _touch_hits(self, hits: list[MemorySearchHit]) -> None:
+        """Record one durable access per memory per session (forgetting-curve signal)."""
+        fresh = [hit.id for hit in hits if hit.id not in self._touched_ids]
+        if not fresh:
+            return
+        self._touched_ids.update(fresh)
+        touch = getattr(self.repository, "touch", None)
+        if touch is None:
+            return
+        try:
+            await asyncio.to_thread(touch, fresh)
+        except Exception:  # noqa: BLE001 - access bookkeeping must never sink a recall
+            logging.getLogger(__name__).debug("memory access touch failed", exc_info=True)
 
     def format_block(self, hits: list[MemorySearchHit]) -> str:
         if not hits:

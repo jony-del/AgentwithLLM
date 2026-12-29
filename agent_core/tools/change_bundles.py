@@ -14,6 +14,63 @@ from agent_core.tools.base import ConcurrencySpec, ExecutionSafety, Tool, Worksp
 from agent_core.tools.catalog import builtin_tool
 
 
+def apply_change_bundle(
+    workspace: str | Path,
+    bundle: Any,
+    *,
+    strategy: str = "strict",
+    resolve: Any | None = None,
+) -> tuple[bool, list[str]]:
+    """Apply one bundle's contents to the workspace; returns (ok, conflicts).
+
+    Hash-checked per file: anything the parent changed since the baseline goes
+    through three-way merge (Python AST ownership) or is reported as a conflict
+    and nothing is written. Shared by the transactional merge tool and the plan
+    scheduler's checkpointed merge phase. ``resolve`` lets the transactional tool
+    route writes through the current execution workspace view (overlay); the
+    scheduler uses plain root containment.
+    """
+    root = Path(workspace).resolve()
+    conflicts: list[str] = []
+    planned: list[tuple[Path, str | None]] = []
+    total = 0
+    for relative, content in bundle.contents.items():
+        if resolve is not None:
+            path = Path(resolve(relative))
+        else:
+            path = (root / relative).resolve()
+            try:
+                path.relative_to(root)
+            except ValueError:
+                conflicts.append(relative)
+                continue
+        total += path.stat().st_size if path.is_file() else 0
+        if total > 16 * 1024 * 1024:
+            conflicts.append(relative)
+            continue
+        data = path.read_bytes() if path.is_file() else None
+        current = hashlib.sha256(data).hexdigest() if data is not None else None
+        if current != bundle.expected_hashes[relative] or (path.exists() and not path.is_file()):
+            base = bundle.baseline_contents.get(relative)
+            if strategy == "three_way" and base is not None and data is not None and content is not None:
+                try:
+                    content = three_way_merge(base, data.decode("utf-8"), content, python=relative.endswith(".py"))
+                except (MergeConflict, UnicodeError):
+                    conflicts.append(relative)
+            else:
+                conflicts.append(relative)
+        planned.append((path, content))
+    if conflicts:
+        return False, conflicts
+    for path, content in planned:
+        if content is None:
+            path.unlink()
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_text_exact(path, content)
+    return True, []
+
+
 @builtin_tool
 class MergeChangeBundleTool(WorkspacePathMixin, SessionAwareMixin, Tool):
     name = "merge_change_bundle"
@@ -57,37 +114,14 @@ class MergeChangeBundleTool(WorkspacePathMixin, SessionAwareMixin, Tool):
 
     def _invoke(self, arguments: dict[str, Any]) -> ToolResult:
         bundle = self._bundle(arguments)
-        conflicts = []
-        planned = []
-        total = 0
-        for relative, content in bundle.contents.items():
-            path = self.resolve_workspace_path(relative)
-            total += path.stat().st_size if path.is_file() else 0
-            if total > 16 * 1024 * 1024:
-                conflicts.append(relative)
-                continue
-            data = path.read_bytes() if path.is_file() else None
-            current = hashlib.sha256(data).hexdigest() if data is not None else None
-            if current != bundle.expected_hashes[relative] or (path.exists() and not path.is_file()):
-                base = bundle.baseline_contents.get(relative)
-                if arguments.get("strategy", "strict") == "three_way" and base is not None and data is not None and content is not None:
-                    try:
-                        content = three_way_merge(base, data.decode("utf-8"), content, python=relative.endswith(".py"))
-                    except (MergeConflict, UnicodeError):
-                        conflicts.append(relative)
-                else:
-                    conflicts.append(relative)
-            planned.append((path, content))
-        if conflicts:
+        strategy = str(arguments.get("strategy", "strict"))
+        ok, conflicts = apply_change_bundle(
+            self._workspace, bundle, strategy=strategy, resolve=self.resolve_workspace_path
+        )
+        if not ok:
             return ToolResult(self.name, "Resolve parent/source conflicts before merging: " + ", ".join(conflicts),
                               ok=False, metadata={"error_type": "MergeConflict", "conflicts": conflicts})
-        for path, content in planned:
-            if content is None:
-                path.unlink()
-            else:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                write_text_exact(path, content)
         return ToolResult(self.name, "Merged bundle; run verification on the integrated workspace.",
                           metadata={"bundle_id": bundle.id, "changed_paths": list(bundle.contents),
-                                    "strategy": arguments.get("strategy", "strict"),
+                                    "strategy": strategy,
                                     "precision": "Python AST ownership; other languages use conservative line merge"})

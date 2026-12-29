@@ -398,3 +398,97 @@ async def test_teammate_supervisor_dir_is_scoped_per_teammate(tmp_path: Path) ->
     child_root = child.session.process_supervisor.root
     assert child_root != parent_root
     assert child_root.parent == parent_root
+
+
+async def test_member_state_residency_roundtrip(tmp_path: Path) -> None:
+    store = TeamStore(tmp_path)
+    team = await store.create_team("alpha", "ship it")
+    team_id = team["id"]
+    await store.add_member(team_id, "worker", "researcher")
+
+    assert await store.is_released(team_id, "worker") is False
+    await store.set_member_state(team_id, "worker", resident=True)
+    state = await store.member_state(team_id, "worker")
+    assert state["resident"] is True
+    await store.set_member_state(team_id, "worker", released=True)
+    assert await store.is_released(team_id, "worker") is True
+
+    # Unknown fields and unknown members are rejected.
+    with pytest.raises(Exception):
+        await store.set_member_state(team_id, "worker", admin=True)
+    with pytest.raises(Exception):
+        await store.set_member_state(team_id, "ghost", resident=True)
+
+
+async def test_teammate_release_tool_marks_released(tmp_path: Path) -> None:
+    from agent_core.tools.team import TeammateReleaseTool
+
+    store = TeamStore(tmp_path)
+    team = await store.create_team("alpha", "ship it")
+    session = SessionContext(team_store=store, team_id=team["id"])
+    await store.add_member(team["id"], "worker", "researcher")
+
+    result = await TeammateReleaseTool(session).run({"name": "worker"})
+    assert result.ok
+    assert await store.is_released(team["id"], "worker") is True
+
+
+async def test_teammate_spawn_forwards_resident_flag() -> None:
+    seen: list = []
+
+    async def factory(
+        team_id: str, name: str, role: str, task_id: str | None, preset: str,
+        model: str | None, isolation: str, memory: str, resident: bool,
+    ) -> str:
+        seen.append(resident)
+        return "spawned"
+
+    result = await TeammateSpawnTool(SessionContext(teammate_factory=factory)).run(
+        {"team_id": "t", "name": "w", "role": "r", "resident": True}
+    )
+    assert result.ok
+    assert seen == [True]
+    assert result.metadata["resident"] is True
+
+
+async def test_resident_teammate_loop_processes_inbox_until_released(tmp_path: Path) -> None:
+    from agent_core.models import Message
+    from agent_core.react import AgentRunResult
+
+    store = TeamStore(tmp_path / "teams")
+    team = await store.create_team("alpha", "ship it")
+    team_id = team["id"]
+    await store.add_member(team_id, "worker", "researcher")
+
+    agent = ReActAgent(FakeProvider(), ReActConfig(run_dir=str(tmp_path)))
+    agent.team_store = store
+
+    class _Child:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, list | None]] = []
+
+        async def run(self, prompt, history=None, deadline=None):
+            self.calls.append((prompt, history))
+            history = list(history or []) + [Message("user", prompt)]
+            return AgentRunResult(answer=f"turn {len(self.calls)}", messages=history, steps=1, run_id="r")
+
+    child = _Child()
+    first = AgentRunResult(answer="first", messages=[Message("user", "seed")], steps=1, run_id="r0")
+
+    loop = asyncio.create_task(agent._resident_teammate_loop(child, team_id, "worker", first))
+    await asyncio.sleep(0.1)
+    await store.send_message(team_id, "leader", "worker", "please review PR 12")
+    for _ in range(200):
+        if len(child.calls) >= 1:
+            break
+        await asyncio.sleep(0.05)
+    assert len(child.calls) == 1
+    assert "please review PR 12" in child.calls[0][0]
+    # History continuity: the follow-up turn received the first turn's messages.
+    assert child.calls[0][1] == first.messages
+
+    await store.set_member_state(team_id, "worker", released=True)
+    result = await asyncio.wait_for(loop, 15)
+    assert "released" in result.answer
+    # Cleanup marker: no longer resident after exit.
+    assert (await store.member_state(team_id, "worker"))["resident"] is False

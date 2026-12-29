@@ -116,6 +116,7 @@ from agent_core.session import (
     SessionRetentionConfig,
 )
 from agent_core.skills import (
+    BUNDLED_DIR,
     SkillRegistry,
     SkillsConfig,
     builtin_programmatic_skills,
@@ -280,6 +281,11 @@ class ReActConfig:
     # stop hook can't pin the agent in an infinite continue loop. 0 disables continuation;
     # a rejected Stop still returns unverified rather than falsely claiming completion.
     max_stop_blocks: int = 3
+    # Opt-in topological plan executor ([task] scheduler_mode): "off" keeps the
+    # model-driven per-turn plan flow; "advisory" lets execute_plan report ready
+    # steps and parallel batches; "auto" also lets it run non-overlapping steps in
+    # worktree-isolated sub-agents and merge their change bundles.
+    task_scheduler: str = "off"
     # Wall-clock safety net so a runaway/stuck loop can't hang forever. Configurable
     # via the [limits] toml table, AGENT_MAX_WALL_SECONDS, or --max-wall-seconds.
     # None disables the wall cap entirely (cooperative Esc-cancel still applies);
@@ -823,6 +829,8 @@ class ReActAgent:
         # Strong refs to in-flight fire-and-forget PostSampling hook tasks, so they
         # aren't garbage-collected mid-run; reaped best-effort at terminal returns.
         self._background_hook_tasks: set[asyncio.Task[None]] = set()
+        self._memory_backend: Any | None = None
+        self._memory_backend_loaded = False
         self.memory_store, self.retriever, self.extractor = self._build_memory(
             memory_store, retriever, extractor
         )
@@ -847,6 +855,7 @@ class ReActAgent:
         # auto-compact gate thresholds against this (parity with the reference) instead
         # of a char ratio; 0 until the first response with usage arrives.
         self._last_usage_tokens: int = 0
+        self._token_calibrator = tokens.UsageCalibratedEstimator()
         # Monotonic timestamp of the last loop iteration, for idle-gap hygiene: when the
         # gap between turns exceeds [compression] microcompact_idle_gap_minutes, the
         # microcompact keep window shrinks for one pass. NOT reset per run — an idle
@@ -952,6 +961,35 @@ class ReActAgent:
     @_session_output_tokens.setter
     def _session_output_tokens(self, value: int) -> None:
         self.runtime.counters["output_tokens"] = value
+
+    @property
+    def _session_cache_read_tokens(self) -> int:
+        return self.runtime.counters.get("cache_read_tokens", 0)
+
+    @_session_cache_read_tokens.setter
+    def _session_cache_read_tokens(self, value: int) -> None:
+        self.runtime.counters["cache_read_tokens"] = value
+
+    @property
+    def _session_cache_creation_tokens(self) -> int:
+        return self.runtime.counters.get("cache_creation_tokens", 0)
+
+    @_session_cache_creation_tokens.setter
+    def _session_cache_creation_tokens(self, value: int) -> None:
+        self.runtime.counters["cache_creation_tokens"] = value
+
+    def estimated_session_cost(self) -> float | None:
+        """USD estimate of the session's usage via the pricing table, if priced."""
+        from agent_core.pricing import estimate_cost, load_price_overrides
+
+        return estimate_cost(
+            input_tokens=self._session_input_tokens,
+            output_tokens=self._session_output_tokens,
+            cache_read_tokens=self._session_cache_read_tokens,
+            cache_creation_tokens=self._session_cache_creation_tokens,
+            model=self.config.model,
+            overrides=load_price_overrides(),
+        )
 
     def recover_turn_journals(self, *, dry_run: bool = True) -> list[dict[str, str]]:
         """Recover this project/session's verified journals and emit run audit events."""
@@ -1180,9 +1218,36 @@ class ReActAgent:
         else:
             retriever = retriever or MemoryRetriever(store, self.config.memory)
         extractor = extractor or MemoryExtractor(
-            self.provider, store, self.config.memory, self._provider_config()
+            self.provider,
+            store,
+            self.config.memory,
+            self._provider_config(),
+            embedding_backend=self._memory_embedding_backend(),
         )
         return store, retriever, extractor
+
+    def _memory_embedding_backend(self) -> Any | None:
+        """Best-effort shared embedding backend for semantic memory dedup.
+
+        Cached after first resolution; returns ``None`` (lexical-only dedup) when
+        hybrid retrieval is disabled or the checksummed models are not installed.
+        """
+        if self._memory_backend_loaded:
+            return self._memory_backend
+        self._memory_backend_loaded = True
+        backend: Any | None = None
+        try:
+            retrieval = self.config.memory.retrieval
+            if retrieval is not None and retrieval.mode == "hybrid":
+                from agent_core.memory.runtime import load_installed_backends
+
+                backend, _reranker = load_installed_backends(
+                    model_threads=retrieval.model_threads
+                )
+        except Exception:  # noqa: BLE001 - dedup degrades to lexical without models
+            backend = None
+        self._memory_backend = backend
+        return backend
 
     def _load_skills(self) -> SkillRegistry:
         """Discover and load skills at startup, or return an empty registry.
@@ -1201,6 +1266,14 @@ class ReActAgent:
             # added last and the registry's last-add wins). Honour the disabled list too.
             blocked = {name.strip().lower() for name in self.config.skills.disabled}
             programmatic = [s for s in builtin_programmatic_skills() if s.name.lower() not in blocked]
+            # Third-party .py skills live in the same dirs as markdown skills. They are
+            # imported with model invocation forced off (human-triggered only).
+            from agent_core.skills.programmatic import discover_external
+
+            external_dirs = [directory for directory in dirs if directory != BUNDLED_DIR]
+            programmatic.extend(
+                skill for skill in discover_external(external_dirs) if skill.name.lower() not in blocked
+            )
             return SkillRegistry(programmatic + markdown)
         except Exception as exc:  # noqa: BLE001 - skill loading must never crash agent construction
             logger.warning(
@@ -1797,6 +1870,19 @@ class ReActAgent:
                 self.session.task_run.baseline_checkpoint = checkpoint.id
         if self._require_verification:
             self.session.task_run.contract = replace(self.session.task_run.contract, verification_required=True)
+        if self.session.task_run is not None and restored is None:
+            await self._fire_observational(
+                HookEvent.TASK_CREATED,
+                {
+                    "task_id": self.session.task_run.id,
+                    "goal": self.session.task_run.contract.goal[:2000],
+                    "checks": len(self.session.task_run.contract.checks),
+                    "review_required": self.session.task_run.contract.review_required,
+                    "verification_required": self.session.task_run.contract.verification_required,
+                },
+                messages,
+                scope=scope,
+            )
         if self.session.background_tasks is not None:
             self.session.background_tasks.begin_run(self.session.task_run.id)
         self._background_seen = {str(event_id) for message in messages
@@ -1926,14 +2012,17 @@ class ReActAgent:
                 skip_compaction = pre.block
             if not skip_compaction:
                 before_compaction = list(messages)
-                messages, events = await self.compression.auto_compact(
-                    messages,
-                    model=self.config.model,
-                    token_estimator=self._estimate_tokens,
-                    summarizer=self._summarizer,
-                    on_stage=self._compaction_reporter(reactive=False),
-                    attachments=attachments,
-                )
+                from agent_core.tracing import span as _trace_span
+
+                with _trace_span("context.auto_compact", step=step):
+                    messages, events = await self.compression.auto_compact(
+                        messages,
+                        model=self.config.model,
+                        token_estimator=self._estimate_tokens,
+                        summarizer=self._summarizer,
+                        on_stage=self._compaction_reporter(reactive=False),
+                        attachments=attachments,
+                    )
                 self._active_messages = messages
                 for event in events:
                     await self.logger.write("compression", asdict(event))
@@ -1977,10 +2066,15 @@ class ReActAgent:
             self.ui.on_turn_start()
             try:
                 self._sync_permission_mode_context(messages)
-                result = await self.provider.complete(
-                    messages, self.registry.schemas_for_llm(), self._provider_config(), stream=sink,
-                    should_cancel=cancelled, scope=scope,
-                )
+                from agent_core.tracing import span as _trace_span
+
+                with _trace_span(
+                    "llm.complete", model=self.config.model, step=step, messages=len(messages)
+                ):
+                    result = await self.provider.complete(
+                        messages, self.registry.schemas_for_llm(), self._provider_config(), stream=sink,
+                        should_cancel=cancelled, scope=scope,
+                    )
             except asyncio.CancelledError:
                 await tool_batch.abort("provider_cancelled")
                 if cancelled():
@@ -2128,9 +2222,28 @@ class ReActAgent:
                 self._last_usage_tokens = result.usage.total_tokens
                 self._session_input_tokens += result.usage.input_tokens
                 self._session_output_tokens += result.usage.output_tokens
+                self._session_cache_read_tokens += result.usage.cache_read_input_tokens
+                self._session_cache_creation_tokens += result.usage.cache_creation_input_tokens
                 self._run_input_tokens += result.usage.input_tokens
                 self._run_output_tokens += result.usage.output_tokens
                 self._run_context_tokens = result.usage.context_tokens
+                # Fold the true prompt footprint into the estimator's correction
+                # multiplier. ``messages`` here is still the exact sent payload
+                # (the assistant turn is only appended below).
+                self._token_calibrator.calibrate(messages, result.usage.context_tokens)
+                # Cache-stability telemetry: per-turn prompt-cache accounting so
+                # prefix-cache misses (unstable tool lists, mid-history mutations)
+                # are measurable from the run journal instead of guessed at.
+                await self.logger.write(
+                    "cache_stats",
+                    {
+                        "step": step,
+                        "input_tokens": result.usage.input_tokens,
+                        "cache_read_input_tokens": result.usage.cache_read_input_tokens,
+                        "cache_creation_input_tokens": result.usage.cache_creation_input_tokens,
+                        "context_tokens": result.usage.context_tokens,
+                    },
+                )
 
             # Re-poll after the turn completes: an Esc pressed *during* the model
             # call (including a single-turn final answer that requests no tools, and
@@ -2354,11 +2467,28 @@ class ReActAgent:
                     answer += "\n\nVerification status: " + report.status + ". " + "; ".join(report.issues)
                 self.session.task_run.status = report.status
                 await self.session.persist_task_async()
+                if report.status == "completed":
+                    await self._fire_observational(
+                        HookEvent.TASK_COMPLETED,
+                        {"task_id": self.session.task_run.id, "status": report.status,
+                         "steps": step, "checks": len(self.session.task_run.evidence)},
+                        messages,
+                    )
                 self.ui.on_final(answer)
                 if report.status != "completed" and self.config.stream:
                     self.ui.on_stopped(report.status, "completion verification: " + "; ".join(report.issues))
                 self._emit_recap(messages, step, report.status)
-                await self.logger.write("final", {"answer": answer, "status": report.status, "verification": asdict(report)})
+                final_cost = self.estimated_session_cost()
+                final_payload: dict[str, object] = {"answer": answer, "status": report.status, "verification": asdict(report)}
+                if final_cost is not None:
+                    final_payload["estimated_cost_usd"] = round(final_cost, 6)
+                await self.logger.write("final", final_payload)
+                await self._fire_observational(
+                    HookEvent.NOTIFICATION,
+                    {"kind": "run_completed", "status": report.status, "steps": step,
+                     "answer_preview": answer[:500]},
+                    messages,
+                )
                 await self._extract_memories(messages)
                 return AgentRunResult(answer, messages, step, self.logger.run_id,
                                       report.status, report, self.session.task_run.id)
@@ -2446,21 +2576,26 @@ class ReActAgent:
                 # conflicts with SessionAwareMixin) so it can be re-injected after a
                 # post-compaction fold. Defensive: odd/missing args just skip.
                 self._record_read_result(tool_call, tool_result)
-                if tool_result.ok and tool_call.name == "read_text_file" and self.config.project_instructions:
+                if tool_result.ok and self.config.project_instructions:
                     from agent_core.context import build_scoped_instructions
-                    target = self.session.workspace / str(tool_call.arguments.get("path", ""))
-                    rules = await build_scoped_instructions(self.session.workspace, target)
-                    if rules:
-                        rule_envelope = canonicalize_untrusted_context(rules, PromptSource.HOOK_CONTEXT)
-                        # Replace rules for this directory and cap unrelated scopes.
-                        scope_key = str(target.resolve().parent)
-                        pending_rules.append(Message("user", rule_envelope.canonical_text,
-                            metadata={"instruction_scope": scope_key, "pinned": True,
-                                      "prompt_ingress": rule_envelope.metadata()}))
+                    for target in self._scoped_instruction_targets(tool_call):
+                        rules = await build_scoped_instructions(self.session.workspace, target)
+                        if rules:
+                            rule_envelope = canonicalize_untrusted_context(rules, PromptSource.HOOK_CONTEXT)
+                            # Replace rules for this directory and cap unrelated scopes.
+                            scope_key = str(target.parent)
+                            pending_rules.append(Message("user", rule_envelope.canonical_text,
+                                metadata={"instruction_scope": scope_key, "pinned": True,
+                                          "prompt_ingress": rule_envelope.metadata()}))
                 await self._notify_lsp_edit(tool_call, tool_result)
 
             for rule_message in pending_rules:
                 scope_key = rule_message.metadata["instruction_scope"]
+                same_scope = [m for m in messages if m.metadata.get("instruction_scope") == scope_key]
+                if same_scope and same_scope[-1].content == rule_message.content:
+                    # Identical rules already injected: keep the original position so
+                    # the provider prompt-cache prefix survives (no move, no churn).
+                    continue
                 messages[:] = [m for m in messages if m.metadata.get("instruction_scope") != scope_key]
                 scoped_messages = [m for m in messages if m.metadata.get("instruction_scope")]
                 for expired in scoped_messages[:-7]:
@@ -2468,6 +2603,24 @@ class ReActAgent:
                 messages.append(rule_message)
 
             manifest = tool_batch.execution_manifest()
+            changed_paths: set[str] = set()
+            for tool_call, tool_result in zip(result.tool_calls, tool_results, strict=True):
+                if not tool_result.ok:
+                    continue
+                if tool_call.name in {"write_text_file", "edit_file", "multi_edit", "notebook_write"}:
+                    raw_path = str(tool_call.arguments.get("path", ""))
+                    if raw_path:
+                        changed_paths.add(raw_path)
+                elif tool_call.name == "apply_patch":
+                    for line in str(tool_call.arguments.get("patch", "")).splitlines():
+                        if line.startswith("+++"):
+                            changed_paths.add(line[3:].strip().split("\t")[0].split(" ")[0])
+            if changed_paths:
+                await self._fire_observational(
+                    HookEvent.FILE_CHANGED,
+                    {"paths": sorted(changed_paths)[:32], "count": len(changed_paths)},
+                    messages,
+                )
             history_payload: dict[str, object] = {
                 "assistant": assistant_message.to_dict(),
                 "tool_results": [message.to_dict() for message in tool_messages],
@@ -2776,6 +2929,11 @@ class ReActAgent:
         self.ui.on_stopped(reason, human)
         status: TaskStatus = "cancelled" if reason == "interrupted" else "blocked"
         await self.logger.write("final", {"answer": answer, "stopped": reason, "status": status})
+        await self._fire_observational(
+            HookEvent.NOTIFICATION,
+            {"kind": "run_stopped", "reason": reason, "status": status},
+            messages,
+        )
         if self.session.task_run is not None:
             self.session.task_run.status = status
             await self.session.persist_task_async()
@@ -2786,11 +2944,28 @@ class ReActAgent:
         task = self.session.task_run
         if task is None:
             return
-        messages[:] = [message for message in messages if not message.metadata.get("task_state")]
         envelope = canonicalize_untrusted_context(task.context(), PromptSource.HOOK_CONTEXT)
-        latest_user = next((n for n in reversed(range(len(messages))) if messages[n].role == "user"), len(messages))
-        index = next((n for n, message in enumerate(messages) if message.role in {"assistant", "tool"}), latest_user)
-        messages.insert(index, Message("user", envelope.canonical_text,
+        existing = [
+            message for message in messages if message.metadata.get("task_state")
+        ]
+        if not existing:
+            latest_user = next((n for n in reversed(range(len(messages))) if messages[n].role == "user"), len(messages))
+            index = next((n for n, message in enumerate(messages) if message.role in {"assistant", "tool"}), latest_user)
+            messages.insert(index, Message("user", envelope.canonical_text,
+                metadata={"task_state": True, "pinned": True, "prompt_ingress": envelope.metadata()}))
+            return
+        if existing[-1].content == envelope.canonical_text:
+            # State unchanged: leave history byte-identical so the provider prompt
+            # cache keeps its prefix (Codex cache discipline).
+            return
+        # State changed: never rewrite a message already sent — that would invalidate
+        # every cached token after it. The previous block stays in history (it was
+        # accurate when sent) but loses its pin so compaction can fold it later; the
+        # fresh, authoritative state is appended at the tail.
+        for message in existing:
+            message.metadata["pinned"] = False
+            message.metadata["superseded"] = True
+        messages.append(Message("user", envelope.canonical_text,
             metadata={"task_state": True, "pinned": True, "prompt_ingress": envelope.metadata()}))
 
     def _fire_tool_use_summary(
@@ -3142,6 +3317,12 @@ class ReActAgent:
             HookEvent.SESSION_END: self.hooks.run_session_end,
             HookEvent.SUBAGENT_START: self.hooks.run_subagent_start,
             HookEvent.SUBAGENT_STOP: self.hooks.run_subagent_stop,
+            HookEvent.NOTIFICATION: self.hooks.run_notification,
+            HookEvent.TASK_CREATED: self.hooks.run_task_created,
+            HookEvent.TASK_COMPLETED: self.hooks.run_task_completed,
+            HookEvent.FILE_CHANGED: self.hooks.run_file_changed,
+            HookEvent.WORKTREE_CREATE: self.hooks.run_worktree_create,
+            HookEvent.WORKTREE_REMOVE: self.hooks.run_worktree_remove,
         }[event]
         ctx = HookContext(
             event=event,
@@ -3489,7 +3670,7 @@ class ReActAgent:
         ):
             return
         try:
-            recalled = await self.retriever.recall(task)
+            recalled = await self.retriever.recall(task, touch=self.config.memory.recall_touch)
             block = self.retriever.format_block(recalled)
         except Exception as exc:  # noqa: BLE001 - memory must never sink an executable run
             await self.logger.write(
@@ -3653,6 +3834,7 @@ class ReActAgent:
                 self.config.memory,
                 self.provider,
                 self._provider_config(),
+                embedding_backend=self._memory_embedding_backend(),
             )
             report = await dreamer.dream(scope=self._active_scope)
         except Exception as exc:  # noqa: BLE001 - background lifecycle cannot fail the run
@@ -3703,6 +3885,35 @@ class ReActAgent:
                 )
 
         return on_stage
+
+    def _scoped_instruction_targets(self, tool_call: ToolCall) -> list[Path]:
+        """Workspace-bound file targets whose directory instructions apply.
+
+        Reads and edits both count as "working in this directory" (edit tools can
+        run without a prior read), and a unified patch may touch several files.
+        Bounded to 4 targets so a wide patch cannot flood the context.
+        """
+        args = tool_call.arguments if isinstance(tool_call.arguments, dict) else {}
+        candidates: list[str] = []
+        if tool_call.name in {"read_text_file", "edit_file", "multi_edit", "write_text_file"}:
+            candidates.append(str(args.get("path", "")))
+        elif tool_call.name == "apply_patch":
+            for line in str(args.get("patch", "")).splitlines():
+                if line.startswith("+++"):
+                    patched = line[3:].strip().split("\t")[0].split(" ")[0]
+                    candidates.append(patched[2:] if patched.startswith("b/") else patched)
+        targets: list[Path] = []
+        root = self.session.workspace.resolve()
+        for raw in candidates[:4]:
+            if not raw or raw == "/dev/null":
+                continue
+            try:
+                target = (root / raw).resolve()
+                if target != root and root in target.parents:
+                    targets.append(target)
+            except (OSError, ValueError):
+                continue
+        return targets
 
     def _record_read_result(self, tool_call: ToolCall, tool_result: ToolResult) -> None:
         """Record a successful ``read_text_file`` result into the session read-state.
@@ -3869,33 +4080,34 @@ class ReActAgent:
 
         Ports the reference ``tokenCountWithEstimation``: walk back to the most recent
         assistant turn that carries a real per-response token count (anchored in
-        ``metadata['usage_tokens']``) and add only a cheap char-based estimate of the
+        ``metadata['usage_tokens']``) and add only a calibrated estimate of the
         messages appended since it. So the gate reflects real API usage once a response
-        arrives, charges the not-yet-sent delta at ~4 chars/token, and falls back to a
-        full rough estimate offline or after a fold drops the anchor.
+        arrives, charges the not-yet-sent delta at the usage-corrected chars/token
+        ratio, and falls back to a full blended estimate offline or after a fold drops
+        the anchor.
         """
         for i in range(len(messages) - 1, -1, -1):
             anchor = messages[i].metadata.get("usage_tokens")
             if isinstance(anchor, int):
-                return anchor + tokens.rough_token_estimate_for_messages(messages[i + 1:])
-        return tokens.rough_token_estimate_for_messages(messages)
+                return anchor + self._token_calibrator.estimate_messages(messages[i + 1:])
+        return self._token_calibrator.estimate_messages(messages)
 
     def _conversation_token_estimate(self, messages: list[Message]) -> int:
-        """Rough token size of just the conversation, excluding the fixed run-start
+        """Estimated token size of just the conversation, excluding the fixed run-start
         context (system prompt, gitStatus, memory recall, pinned userContext/CLAUDE.md).
 
         Lets the live gauge separate the per-run baseline overhead from what the
         conversation itself contributes, so a fresh or ``/clear``'d session reads as
         ~0 chat. The baseline predicate mirrors the history-splice skip rule in
-        ``run()`` (``role == 'system'`` or the pinned ``user_context`` message);
-        ``rough_token_estimate_for_messages`` is per-message additive, so subtracting
-        this from the real prompt total leaves the baseline.
+        ``run()`` (``role == 'system'`` or the pinned ``user_context`` message); the
+        calibrated estimator is per-message additive, so subtracting this from the
+        real prompt total leaves the baseline.
         """
         convo = [
             m for m in messages
             if not (m.role == "system" or m.metadata.get("pinned") == "user_context")
         ]
-        return tokens.rough_token_estimate_for_messages(convo)
+        return self._token_calibrator.estimate_messages(convo)
 
     def _provider_config(self) -> ProviderConfig:
         return ProviderConfig(
@@ -4053,6 +4265,11 @@ class ReActAgent:
         self.session.plan_code_task = lambda queries: plan_code_task(self.session, self.provider, self._provider_config(), queries)
         self.session.record_aux_usage = self._record_aux_usage
         self.session.revision_tracker = self._revision_tracker(self.session.workspace)
+        self.session.task_scheduler_mode = (
+            self.config.task_scheduler
+            if self.config.task_scheduler in {"off", "advisory", "auto"}
+            else "off"
+        )
 
     async def _run_verifier(self, current: Any) -> dict[str, Any]:
         from agent_core.tools.verifier import probe_executor
@@ -4184,6 +4401,11 @@ class ReActAgent:
             await self._git_capture(repo, "worktree", "remove", str(path))
             await self._git_capture(repo, "branch", "-D", branch)
             raise
+        await self._fire_observational(
+            HookEvent.WORKTREE_CREATE,
+            {"path": str(path), "branch": branch, "base_sha": base_sha, "prefix": prefix},
+            [],
+        )
         return {"path": path, "branch": branch, "base_sha": base_sha, "repo": repo,
                 "baseline": baseline, "parent_workspace": workspace}
 
@@ -4210,6 +4432,11 @@ class ReActAgent:
         if not retained:
             await self._git_capture(repo, "worktree", "remove", str(path))
             await self._git_capture(repo, "branch", "-D", str(state["branch"]))
+            await self._fire_observational(
+                HookEvent.WORKTREE_REMOVE,
+                {"path": str(path), "branch": state["branch"], "reason": "clean"},
+                [],
+            )
         return {
             "path": str(path), "branch": state["branch"], "base_sha": base_sha,
             "dirty": bool(status), "new_commits": commits, "diff_summary": diff[:8000],
@@ -4590,6 +4817,7 @@ class ReActAgent:
         model: str | None = None,
         isolation: str = "shared",
         memory_scope: str = "none",
+        resident: bool = False,
         *, _structured: bool = False,
     ) -> Any:
         """Teammate factory — awaits the teammate turn on the shared event loop.
@@ -4647,6 +4875,8 @@ class ReActAgent:
             _history, scheduled = await drain(result.messages) if drain is not None else ([], [])
             if scheduled:
                 result.answer += "\n\n" + "\n\n".join(item.answer for item in scheduled)
+            if resident:
+                result = await self._resident_teammate_loop(child, team_id, name, result)
         except asyncio.CancelledError:
             if isolated is not None:
                 try:
@@ -4693,6 +4923,69 @@ class ReActAgent:
         summary = await self._finalize_agent_worktree(isolated)
         answer = result.answer + "\n\nWorktree summary:\n" + json.dumps(summary, ensure_ascii=False, indent=2)
         return AgentTaskOutcome(answer, result.status, {"worktree": summary}) if _structured else answer
+
+    async def _resident_teammate_loop(self, child: "ReActAgent", team_id: str, name: str,
+                                      first_result: AgentRunResult) -> AgentRunResult:
+        """Keep a resident teammate alive: idle-poll its inbox, run one turn per message.
+
+        The child's message history carries across turns, so workspace knowledge is
+        not re-earned per task. Release is explicit (teammate_release) or via
+        cancellation of the owning run. Idle polls consume no API budget; the run's
+        wall deadline still bounds the teammate's total lifetime.
+        """
+        store = self.team_store
+        result = first_result
+        history = result.messages
+        if store is not None:
+            try:
+                await store.set_member_state(team_id, name, resident=True, released=False)
+            except Exception:  # noqa: BLE001 - residency state is observability, not control
+                logger.debug("teammate resident flag failed", exc_info=True)
+        delay = 1.0
+        turns = 0
+        released = False
+        try:
+            while True:
+                if self._active_deadline is not None and time.monotonic() >= self._active_deadline:
+                    break
+                messages: list[dict[str, Any]] = []
+                if store is not None:
+                    try:
+                        if await store.is_released(team_id, name):
+                            released = True
+                            break
+                        messages = await store.read_inbox(team_id, name, unread_only=True)
+                    except Exception:  # noqa: BLE001 - a deleted team/store error ends residency
+                        logger.debug("teammate inbox poll failed; ending residency", exc_info=True)
+                        break
+                if messages:
+                    delay = 1.0
+                    prompt = (
+                        "New team inbox message(s) for you:\n"
+                        + json.dumps(messages, ensure_ascii=False, default=str)[:8000]
+                        + "\nHandle them now, then report back to the leader with team_message_send."
+                    )
+                    child_parameters = inspect.signature(child.run).parameters
+                    if self._active_scope is not None and "execution_scope" in child_parameters:
+                        result = await child.run(
+                            prompt, history=history, execution_scope=self._active_scope.child()
+                        )
+                    else:
+                        result = await child.run(prompt, history=history, deadline=self._active_deadline)
+                    history = result.messages
+                    turns += 1
+                    continue
+                await asyncio.sleep(delay)
+                delay = min(30.0, delay * 2)
+        finally:
+            if store is not None:
+                try:
+                    await store.set_member_state(team_id, name, resident=False)
+                except Exception:  # noqa: BLE001 - best-effort cleanup on the way out
+                    logger.debug("teammate resident cleanup failed", exc_info=True)
+        suffix = f"\n\n[resident teammate ended after {turns} follow-up turn(s){'; released' if released else ''}]"
+        result.answer += suffix
+        return result
 
     @staticmethod
     def _teammate_prompt(

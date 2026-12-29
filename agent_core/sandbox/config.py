@@ -196,6 +196,12 @@ class SandboxConfig:
     """
 
     enabled: bool = False
+    # Native-tier strategy on Windows: "auto" keeps the honest no-op;
+    # "job" selects Job Object containment (windows-native backend).
+    native_backend: str = "auto"
+    # With native_backend="job" on Windows: run children at Low integrity so
+    # writes outside the labeled workspace are denied (icacls-managed label).
+    windows_low_integrity: bool = False
     # Isolation tier: "auto" prefers container → native (never auto-selects the
     # heavyweight vm tier); an explicit tier degrades to the next weaker available one.
     backend: str = "auto"
@@ -225,6 +231,10 @@ class SandboxConfig:
         config = cls()
         if not data:
             return config
+        if "native_backend" in data:
+            config.native_backend = str(data["native_backend"]).strip().lower() or "auto"
+        if "windows_low_integrity" in data:
+            config.windows_low_integrity = _as_bool(data["windows_low_integrity"])
         if "enabled" in data:
             config.enabled = _as_bool(data["enabled"])
         if "backend" in data:

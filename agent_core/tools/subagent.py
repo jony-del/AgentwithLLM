@@ -153,7 +153,9 @@ class DispatchAgentTool(SessionAwareMixin, Tool):
 
                 record = await manager.start_agent("agent", task, operation,
                     background=bool(arguments.get("run_in_background", False)),
-                    metadata={"preset": preset, "model": model, "isolation": isolation})
+                    metadata={"preset": preset, "model": model, "isolation": isolation,
+                              "agent_name": agent_name, "memory": memory,
+                              "spawn_args": [task, preset, model, isolation, agent_name, memory]})
                 released = await manager.await_agent(record, self.session.should_background)
                 return ToolResult(self.name, f"Background agent {record.id} is running; completion will be notified."
                     if released else record.result, ok=released or record.state == "completed",

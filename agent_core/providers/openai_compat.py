@@ -57,6 +57,27 @@ def _default_retry_notice(message: str) -> None:
     print(message, file=sys.stderr)  # ASCII-only; see ClaudeProvider._default_retry_notice
 
 
+def _parse_chat_usage(usage_raw: dict[str, Any]) -> TokenUsage:
+    """Map chat-completions usage onto the Anthropic-shaped TokenUsage.
+
+    OpenAI's ``prompt_tokens`` already includes the cached prefix, so it is split
+    into non-cached ``input_tokens`` and ``cache_read_input_tokens`` — keeping
+    ``context_tokens`` (input + cache read + cache write) free of double counting
+    and giving the cache-stability telemetry a real hit figure.
+    """
+    prompt_tokens = int(usage_raw.get("prompt_tokens", 0) or 0)
+    details = usage_raw.get("prompt_tokens_details")
+    cached = 0
+    if isinstance(details, dict):
+        cached = int(details.get("cached_tokens", 0) or 0)
+    cached = min(max(0, cached), max(0, prompt_tokens))
+    return TokenUsage(
+        input_tokens=max(0, prompt_tokens - cached),
+        output_tokens=int(usage_raw.get("completion_tokens", 0) or 0),
+        cache_read_input_tokens=cached,
+    )
+
+
 class OpenAICompatProvider(LLMProvider):
     """Chat-completions over httpx: streaming + non-streaming, retries, tool calls."""
 
@@ -337,10 +358,7 @@ class OpenAICompatProvider(LLMProvider):
         usage_raw = payload.get("usage") or {}
         usage = None
         if usage_raw:
-            usage = TokenUsage(
-                input_tokens=int(usage_raw.get("prompt_tokens", 0) or 0),
-                output_tokens=int(usage_raw.get("completion_tokens", 0) or 0),
-            )
+            usage = _parse_chat_usage(usage_raw)
         return LLMResult(
             content=message.get("content") or "",
             tool_calls=self._parse_tool_calls(message.get("tool_calls")),
@@ -383,10 +401,7 @@ class OpenAICompatProvider(LLMProvider):
                 raise LLMTransientError(f"chat-completions stream error: {chunk['error']}")
             usage_raw = chunk.get("usage")
             if isinstance(usage_raw, dict) and usage_raw:
-                usage = TokenUsage(
-                    input_tokens=int(usage_raw.get("prompt_tokens", 0) or 0),
-                    output_tokens=int(usage_raw.get("completion_tokens", 0) or 0),
-                )
+                usage = _parse_chat_usage(usage_raw)
             choices = chunk.get("choices") or []
             if not choices:
                 continue

@@ -354,6 +354,8 @@ class SessionContext:
     should_background: Callable[[], bool] | None = None
     depth: int = 0
     max_depth: int = 1
+    # Mirrors ReActConfig.task_scheduler for tools (off/advisory/auto).
+    task_scheduler_mode: str = "off"
     # Recently-read file snapshots, keyed by workspace-resolved path string and
     # recorded by the react loop (NOT the read tool — see Phase 3E). Insertion-ordered
     # newest-last so post-compaction re-injection can take the most-recent few. Capped

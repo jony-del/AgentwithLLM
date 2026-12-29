@@ -8,6 +8,7 @@ from agent_core.memory import MemoryConfig
 from agent_core.models import LLMContextTooLongError, LLMResult, Message, ToolCall, ToolResult, ToolRisk
 from agent_core.providers.fake import FakeProvider
 from agent_core.providers.base import ProviderCapabilities
+from agent_core import tokens
 from agent_core.react import ReActAgent, ReActConfig
 from agent_core.storage import JSONLRunLogger
 from agent_core.tools.base import ConcurrencySpec, ExecutionSafety, Tool
@@ -242,6 +243,7 @@ async def test_react_cleans_up_early_tool_when_provider_stream_fails(tmp_path: P
             project_instructions=False,
             git_context=False,
         ),
+        workspace=tmp_path,
         tools=registry,
     )
 
@@ -666,8 +668,8 @@ def _estimate_agent(tmp_path: Path) -> ReActAgent:
 def test_estimate_tokens_no_anchor_is_rough_estimate_of_all(tmp_path: Path) -> None:
     agent = _estimate_agent(tmp_path)
     msgs = [Message("user", "x" * 40), Message("assistant", "y" * 8)]
-    # No message carries usage → full rough estimate (per-message len//4: 10 + 2).
-    assert agent._estimate_tokens(msgs) == 12
+    # No message carries usage → full calibrated estimate ((len//4 + overhead) per message).
+    assert agent._estimate_tokens(msgs) == 12 + 2 * tokens.MESSAGE_OVERHEAD_TOKENS
 
 
 def test_estimate_tokens_anchors_on_usage_plus_delta_since(tmp_path: Path) -> None:
@@ -678,9 +680,9 @@ def test_estimate_tokens_anchors_on_usage_plus_delta_since(tmp_path: Path) -> No
         Message("tool", "z" * 40),  # added since the anchor → rough estimate (40//4 = 10)
         Message("user", "w" * 8),  # 8//4 = 2
     ]
-    # anchor (5000) + rough(messages after it) = 5000 + 10 + 2. The pre-anchor 4000-char
-    # message is NOT char-counted — its real footprint is already inside the 5000 anchor.
-    assert agent._estimate_tokens(msgs) == 5012
+    # anchor (5000) + calibrated delta (each message adds len//4 + overhead). The pre-anchor
+    # 4000-char message is NOT char-counted — its footprint is inside the 5000 anchor.
+    assert agent._estimate_tokens(msgs) == 5012 + 2 * tokens.MESSAGE_OVERHEAD_TOKENS
 
 
 def test_estimate_tokens_uses_the_most_recent_anchor(tmp_path: Path) -> None:
@@ -691,7 +693,7 @@ def test_estimate_tokens_uses_the_most_recent_anchor(tmp_path: Path) -> None:
         Message("assistant", "b", metadata={"usage_tokens": 7000}),  # most recent anchor
         Message("tool", "y" * 8),  # 8//4 = 2
     ]
-    assert agent._estimate_tokens(msgs) == 7002
+    assert agent._estimate_tokens(msgs) == 7002 + tokens.MESSAGE_OVERHEAD_TOKENS
 
 
 def test_estimate_tokens_falls_back_when_anchor_folded_away(tmp_path: Path) -> None:
@@ -699,10 +701,10 @@ def test_estimate_tokens_falls_back_when_anchor_folded_away(tmp_path: Path) -> N
     # After a compaction fold the anchor-bearing assistant turns are gone; the summary is
     # a plain USER message with no usage_tokens → fall back to a full rough estimate.
     msgs = [
-        Message("user", "summary " + "s" * 33, metadata={"post_compact": True}),  # 40//4 = 10
-        Message("user", "y" * 8),  # 8//4 = 2
+        Message("user", "summary " + "s" * 33, metadata={"post_compact": True}),
+        Message("user", "y" * 8),
     ]
-    assert agent._estimate_tokens(msgs) == 12
+    assert agent._estimate_tokens(msgs) == 21  # ceil(41/4)+overhead + ceil(8/4)+overhead
 
 
 class _BlockingPostSamplingHook:

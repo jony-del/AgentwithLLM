@@ -1,6 +1,7 @@
 """Task planning and verification tools; evidence is produced by execution, never supplied by the model."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import asdict, replace
 import hashlib
 import json
@@ -68,6 +69,99 @@ class UpdateTaskPlanTool(SessionAwareMixin, Tool):
         if ready and not task.verifier_runs:
             content += "\nThe completed plan has no independent behavioral evidence. Call run_verifier before claiming completion."
         return ToolResult(self.name, content, metadata={"verifier_stage_ready": ready})
+
+
+@builtin_tool
+class ExecutePlanTool(SessionAwareMixin, Tool):
+    name = "execute_plan"
+    description = (
+        "Execute the ready steps of the durable task plan in dependency order. "
+        "mode='advisory' only reports which steps are ready and which may run in parallel. "
+        "mode='auto' runs non-overlapping ready steps in worktree-isolated sub-agents and merges "
+        "their change bundles back with a checkpoint; conflicts block the step with evidence."
+    )
+    input_schema = {"type": "object", "properties": {
+        "mode": {"enum": ["advisory", "auto"]},
+        "max_parallel": {"type": "integer", "minimum": 1, "maximum": 8},
+    }}
+    risk = ToolRisk.WRITE
+
+    def concurrency_spec(self, arguments: dict[str, object]) -> ConcurrencySpec:
+        return ConcurrencySpec(
+            (ResourceLock("fs", str(self.session.workspace.resolve()), "write", subtree=True),
+             ResourceLock("task", self.session.session_id, "write")),
+            exclusive=True,
+        )
+
+    async def run(self, arguments: dict[str, Any]) -> ToolResult:
+        from agent_core.task_scheduler import (
+            execute_plan,
+            ready_steps,
+            select_parallel_batch,
+        )
+        from agent_core.tools.change_bundles import apply_change_bundle
+
+        task = self.session.task_run
+        if task is None:
+            return ToolResult(self.name, "No active task", ok=False)
+        mode = str(arguments.get("mode", "advisory"))
+        configured = getattr(self.session, "task_scheduler_mode", "off")
+        if configured == "off":
+            return ToolResult(
+                self.name,
+                "Plan scheduler is disabled ([task] scheduler_mode = off); drive the plan step by step.",
+                ok=False,
+            )
+        max_parallel = max(1, min(8, int(arguments.get("max_parallel", 3))))
+        if mode == "advisory":
+            ready = ready_steps(task.plan)
+            batch = select_parallel_batch(ready, max_parallel)
+            body = {
+                "ready": [
+                    {"id": step.id, "description": step.description[:160], "paths": list(step.paths)}
+                    for step in ready
+                ],
+                "parallel_batch": [step.id for step in batch],
+                "note": "batch members have non-overlapping declared paths; steps without paths serialize",
+            }
+            return ToolResult(self.name, json.dumps(body, ensure_ascii=False))
+        if configured != "auto":
+            return ToolResult(
+                self.name,
+                "scheduler_mode=advisory: auto execution disabled; run the steps yourself or enable auto.",
+                ok=False,
+            )
+        factory = self.session.subagent_result_factory
+        if factory is None:
+            return ToolResult(self.name, "Sub-agents are not available in this context.", ok=False,
+                              metadata={"error_type": "Unavailable"})
+        bundle_store = self.session.bundle_store
+        if bundle_store is None:
+            return ToolResult(self.name, "Change bundle store unavailable", ok=False,
+                              metadata={"error_type": "Unavailable"})
+        workspace = self.session.workspace
+
+        def apply_bundle(bundle_id: str) -> tuple[bool, list[str]]:
+            bundle = bundle_store.load(bundle_id)
+            return apply_change_bundle(workspace, bundle, strategy="three_way")
+
+        async def checkpoint() -> None:
+            checkpoint_store = self.session.checkpoint_store
+            if checkpoint_store is None:
+                return
+            revision = await self.session.capture_revision()
+            await asyncio.to_thread(checkpoint_store.capture, task, revision, "scheduler-pre-merge")
+
+        report = await execute_plan(
+            task,
+            spawn=factory,
+            apply_bundle=apply_bundle,
+            max_parallel=max_parallel,
+            checkpoint=checkpoint,
+        )
+        await self.session.persist_task_async()
+        return ToolResult(self.name, json.dumps(report, ensure_ascii=False),
+                          metadata={"task_scheduler": report})
 
 
 @builtin_tool

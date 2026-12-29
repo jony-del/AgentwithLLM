@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from dataclasses import asdict, replace
+from dataclasses import replace
 import json
 import math
 import os
@@ -41,6 +41,7 @@ CELLS = {
     "1m-acl": (1_000_000, 1000, "mixed", False, True, True),
     "10m-low": (10_000_000, 10000, "mixed", True, True, False),
     "10m-high": (10_000_000, 21000, "mixed", True, True, False),
+    "multi-100k": (100_000, 500, "multilingual", False, False, False),
 }
 
 
@@ -68,6 +69,8 @@ def generate(root: Path, lines: int, files: int, mode: str, deep: bool, manifest
     gold_text: dict[str, list[str]] = {}
     shared_pool = [f"shared_handler_{i}" for i in range(40)]
     marker_pool = [f"needle_marker_{i}" for i in range(40)]
+    if mode == "multilingual":
+        return _generate_multilingual(root, lines, files, per_file, shared_pool, marker_pool)
     for i in range(files):
         if deep:
             directory = root / f"pkg_{i % 64:02d}" / f"sub_{(i // 64) % 16:02d}" / f"leaf_{(i // 1024) % 8}"
@@ -103,11 +106,68 @@ def generate(root: Path, lines: int, files: int, mode: str, deep: bool, manifest
     return {"symbols": gold_symbols, "text": gold_text}
 
 
+# (extension, comment prefix) rotated per file for the multilingual cell; the
+# templates mirror tests/test_codeintel_languages.py so tree-sitter extraction
+# behavior is pinned by the test suite.
+_LANGUAGES = (
+    ("ts", "//"), ("py", "#"), ("go", "//"), ("rs", "//"), ("java", "//"),
+    ("c", "//"), ("cpp", "//"), ("cs", "//"), ("js", "//"),
+)
+
+
+def _fn_template(ext: str, fn: str, marker: str, i: int) -> list[str]:
+    body = f"{marker} = {i}"
+    if ext == "py":
+        return [f"def {fn}(input=0):", f"    {body}", f"    return input + {i}"]
+    if ext in {"ts", "js"}:
+        typed = "input: number" if ext == "ts" else "input"
+        return [f"export function {fn}({typed}) {{", f"  // marker {marker}",
+                f"  return input + {i};", "}"]
+    if ext == "go":
+        return ["package cell", "", f"func {fn}(input int) int {{", f"\t// marker {marker}",
+                f"\treturn input + {i}", "}"]
+    if ext == "rs":
+        return [f"pub fn {fn}(input: i32) -> i32 {{", f"    // marker {marker}",
+                f"    input + {i}", "}"]
+    if ext == "java":
+        return [f"public class Cell{i} {{", f"    public static int {fn}(int input) {{",
+                f"        // marker {marker}", f"        return input + {i};", "    }", "}"]
+    if ext in {"c", "cpp"}:
+        return [f"int {fn}(int input) {{", f"    /* marker {marker} */",
+                f"    return input + {i};", "}"]
+    return [f"public class Cell{i} {{", f"    public static int {fn}(int input) {{",
+            f"        // marker {marker}", f"        return input + {i};", "    }", "}"]
+
+
+def _generate_multilingual(root: Path, lines: int, files: int, per_file: int,
+                           shared_pool: list[str], marker_pool: list[str]) -> dict:
+    """Mixed-language corpus (P0-3): nine languages rotated per file, identical
+    symbol/marker pools, generation-known gold. Python uses the stdlib AST
+    backend; every other language goes through the tree-sitter parsers."""
+    gold_symbols: dict[str, list[str]] = {}
+    gold_text: dict[str, list[str]] = {}
+    for i in range(files):
+        ext, comment = _LANGUAGES[i % len(_LANGUAGES)]
+        directory = root / f"src_{ext}"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"file_{i:06d}.{ext}"
+        function = f"unique_handler_{i}" if i % 2 == 0 else shared_pool[i % len(shared_pool)]
+        marker = marker_pool[i % len(marker_pool)]
+        body = _fn_template(ext, function, marker, i)
+        body.extend(f"{comment} filler line {j} for the scale benchmark"
+                    for j in range(max(0, per_file - len(body))))
+        path.write_text("\n".join(body) + "\n", encoding="utf-8")
+        relative = path.relative_to(root).as_posix()
+        gold_symbols.setdefault(function, []).append(relative)
+        gold_text.setdefault(marker, []).append(relative)
+    return {"symbols": gold_symbols, "text": gold_text}
+
+
 async def drain(service: CodeIntelligenceService, timeout: float = 3600) -> dict:
     started = time.perf_counter()
     slices = 0
     while True:
-        status = await service.ensure_index()
+        status = await service.ensure_index(burst=True)
         slices += 1
         if status["catalog_complete"] and not status["pending"] and not status.get("replay_pending"):
             return {"seconds": time.perf_counter() - started, "slices": slices, "final": status}
@@ -116,7 +176,7 @@ async def drain(service: CodeIntelligenceService, timeout: float = 3600) -> dict
 
 
 async def run_queries(service: CodeIntelligenceService, gold: dict, samples: int,
-                      rng: random.Random) -> dict:
+                      rng: random.Random, *, rank: bool = True) -> dict:
     symbol_names = sorted(gold["symbols"])
     text_markers = sorted(gold["text"])
     workload = []
@@ -139,7 +199,7 @@ async def run_queries(service: CodeIntelligenceService, gold: dict, samples: int
         first_page_recall = None
         while True:
             page = await service.search(SearchRequest(query, kind="text" if kind == "no_match" else kind,
-                                                      cursor=cursor, limit=100))
+                                                      cursor=cursor, limit=100, rank=rank))
             ranked.extend(hit.path for hit in page.hits)
             pages += 1
             if pages == 1 and kind != "no_match":
@@ -172,12 +232,14 @@ async def run_queries(service: CodeIntelligenceService, gold: dict, samples: int
             "note": "metrics paginate up to 4 bounded pages; first_page_recall_at_k shows the single-page budget-truncated view"}
 
 
-async def run_cell(base: Path, name: str, spec: tuple, samples: int, rebuilds: int, seed: int) -> dict:
+async def run_cell(base: Path, name: str, spec: tuple, samples: int, rebuilds: int, seed: int,
+                   *, rank: bool = True) -> dict:
     lines, files, mode, deep, manifests, acl = spec
     import tracemalloc
     tracemalloc.start()
     cell: dict = {"cell": name, "spec": {"lines": lines, "files": files, "content": mode,
                   "deep_modules": deep, "manifests": manifests, "restricted_policy": acl},
+                  "rank": rank,
                   "rebuilds": [], "samples_requested": samples}
     for rebuild in range(rebuilds):
         rng = random.Random(seed + rebuild)
@@ -194,7 +256,7 @@ async def run_cell(base: Path, name: str, spec: tuple, samples: int, rebuilds: i
             build = await drain(service)
             _, peak_build = tracemalloc.get_traced_memory()
             tracemalloc.reset_peak()
-            queries = await run_queries(service, gold, samples, rng)
+            queries = await run_queries(service, gold, samples, rng, rank=rank)
             _, peak_query = tracemalloc.get_traced_memory()
             tracemalloc.reset_peak()
             # Mutations: modify, delete and timestamp-preserving rewrites, then a publish burst.
@@ -257,6 +319,8 @@ def main() -> None:
     parser.add_argument("--samples", type=int, default=51)
     parser.add_argument("--rebuilds", type=int, default=3)
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument("--rank", default="true", choices=["true", "false"],
+                        help="relevance-rank query results (default) or restore legacy path order")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.samples < 50 or not 1 <= args.rebuilds <= 5:
@@ -271,7 +335,8 @@ def main() -> None:
     scratch = Path(tempfile.mkdtemp(prefix="codeintel-scale-", dir=args.output.parent))
     for name in selected:
         print(json.dumps({"phase": "cell", "cell": name}), flush=True)
-        cells.append(asyncio.run(run_cell(Path(scratch), name, CELLS[name], args.samples, args.rebuilds, args.seed)))
+        cells.append(asyncio.run(run_cell(Path(scratch), name, CELLS[name], args.samples, args.rebuilds, args.seed,
+                                          rank=args.rank == "true")))
     report = {"schema_version": 1, "captured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "total_seconds": time.perf_counter() - started, "cells": cells,
               "provenance": provenance(Path(__file__).resolve().parents[1],

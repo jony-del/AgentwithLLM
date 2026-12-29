@@ -1,0 +1,800 @@
+{
+  "benchmark": "codeintel-semantic-nl",
+  "created": "2026-11-05T16:28:16Z",
+  "platform": "win32",
+  "python": "3.12.13",
+  "corpus": {
+    "topics": 50,
+    "query_note": "50 intent queries, synonym-disjoint wording",
+    "embedded_chunks": 1400
+  },
+  "modes": {
+    "text": {
+      "recall_at_20_mean": 0.17,
+      "recall_at_20_min": 0.0,
+      "any_hit_at_20_mean": 0.34,
+      "latency_p50_seconds": 0.012778850003087427,
+      "latency_p95_seconds": 0.0148196999944048,
+      "samples": 50
+    },
+    "semantic": {
+      "recall_at_20_mean": 0.57,
+      "recall_at_20_min": 0.0,
+      "any_hit_at_20_mean": 0.78,
+      "latency_p50_seconds": 0.06808455000282265,
+      "latency_p95_seconds": 0.07349009999597911,
+      "samples": 50
+    },
+    "hybrid": {
+      "recall_at_20_mean": 0.66,
+      "recall_at_20_min": 0.0,
+      "any_hit_at_20_mean": 0.86,
+      "latency_p50_seconds": 0.07568805000482826,
+      "latency_p95_seconds": 0.08923430000140797,
+      "samples": 50
+    }
+  },
+  "rows": [
+    {
+      "topic": 1,
+      "query": "where do we retry failed operations for the charge transactions?",
+      "gold": [
+        "billing/payment_retry.py",
+        "frontend/payment_retry.ts"
+      ],
+      "top3": [
+        "billing/refund_retry.py",
+        "billing/upload_retry.py",
+        "billing/payment_retry.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/refund_retry.py"
+    },
+    {
+      "topic": 2,
+      "query": "where do we validate incoming records for the charge transactions?",
+      "gold": [
+        "billing/payment_validate.py",
+        "frontend/payment_validate.ts"
+      ],
+      "top3": [
+        "frontend/payment_invalidate.ts",
+        "billing/payment_validate.py",
+        "frontend/refund_invalidate.ts"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "frontend/payment_invalidate.ts"
+    },
+    {
+      "topic": 3,
+      "query": "where do we limit excessive traffic for the charge transactions?",
+      "gold": [
+        "billing/payment_rate.py",
+        "frontend/payment_rate.ts"
+      ],
+      "top3": [
+        "billing/session_append.py",
+        "frontend/refund_rate.ts",
+        "billing/session_retry.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/session_append.py"
+    },
+    {
+      "topic": 4,
+      "query": "where do we audit every change for the charge transactions?",
+      "gold": [
+        "billing/payment_append.py",
+        "frontend/payment_append.ts"
+      ],
+      "top3": [
+        "billing/payment_append.py",
+        "frontend/refund_append.ts",
+        "billing/payment_retry.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/payment_append.py"
+    },
+    {
+      "topic": 5,
+      "query": "where do we invalidate cached results for the charge transactions?",
+      "gold": [
+        "billing/payment_invalidate.py",
+        "frontend/payment_invalidate.ts"
+      ],
+      "top3": [
+        "billing/refund_invalidate.py",
+        "billing/upload_invalidate.py",
+        "billing/payment_invalidate.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/refund_invalidate.py"
+    },
+    {
+      "topic": 6,
+      "query": "where do we retry failed operations for the billing document?",
+      "gold": [
+        "billing/invoice_retry.py",
+        "frontend/invoice_retry.ts"
+      ],
+      "top3": [
+        "billing/refund_retry.py",
+        "billing/upload_retry.py",
+        "billing/invoice_retry.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/refund_retry.py"
+    },
+    {
+      "topic": 7,
+      "query": "where do we validate incoming records for the billing document?",
+      "gold": [
+        "billing/invoice_validate.py",
+        "frontend/invoice_validate.ts"
+      ],
+      "top3": [
+        "billing/invoice_validate.py",
+        "frontend/refund_invalidate.ts",
+        "billing/invoice_validate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/invoice_validate.py"
+    },
+    {
+      "topic": 8,
+      "query": "where do we limit excessive traffic for the billing document?",
+      "gold": [
+        "billing/invoice_rate.py",
+        "frontend/invoice_rate.ts"
+      ],
+      "top3": [
+        "billing/session_retry.py",
+        "frontend/refund_rate.ts",
+        "billing/support_018.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/session_retry.py"
+    },
+    {
+      "topic": 9,
+      "query": "where do we audit every change for the billing document?",
+      "gold": [
+        "billing/invoice_append.py",
+        "frontend/invoice_append.ts"
+      ],
+      "top3": [
+        "billing/support_031.py",
+        "frontend/refund_append.ts",
+        "billing/support_021.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/support_031.py"
+    },
+    {
+      "topic": 10,
+      "query": "where do we invalidate cached results for the billing document?",
+      "gold": [
+        "billing/invoice_invalidate.py",
+        "frontend/invoice_invalidate.ts"
+      ],
+      "top3": [
+        "billing/refund_invalidate.py",
+        "billing/invoice_invalidate.py",
+        "billing/upload_invalidate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/refund_invalidate.py"
+    },
+    {
+      "topic": 11,
+      "query": "where do we retry failed operations for the money returned to the customer?",
+      "gold": [
+        "billing/refund_retry.py",
+        "frontend/refund_retry.ts"
+      ],
+      "top3": [
+        "billing/refund_retry.py",
+        "billing/refund_retry.py",
+        "billing/payment_retry.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/refund_retry.py"
+    },
+    {
+      "topic": 12,
+      "query": "where do we validate incoming records for the money returned to the customer?",
+      "gold": [
+        "billing/refund_validate.py",
+        "frontend/refund_validate.ts"
+      ],
+      "top3": [
+        "billing/refund_validate.py",
+        "frontend/refund_invalidate.ts",
+        "billing/refund_validate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/refund_validate.py"
+    },
+    {
+      "topic": 13,
+      "query": "where do we limit excessive traffic for the money returned to the customer?",
+      "gold": [
+        "billing/refund_rate.py",
+        "frontend/refund_rate.ts"
+      ],
+      "top3": [
+        "billing/session_retry.py",
+        "frontend/refund_rate.ts",
+        "billing/payment_retry.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/session_retry.py"
+    },
+    {
+      "topic": 14,
+      "query": "where do we audit every change for the money returned to the customer?",
+      "gold": [
+        "billing/refund_append.py",
+        "frontend/refund_append.ts"
+      ],
+      "top3": [
+        "billing/refund_validate.py",
+        "frontend/refund_append.ts",
+        "billing/refund_append.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/refund_validate.py"
+    },
+    {
+      "topic": 15,
+      "query": "where do we invalidate cached results for the money returned to the customer?",
+      "gold": [
+        "billing/refund_invalidate.py",
+        "frontend/refund_invalidate.ts"
+      ],
+      "top3": [
+        "billing/refund_invalidate.py",
+        "billing/refund_invalidate.py",
+        "billing/refund_invalidate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/refund_invalidate.py"
+    },
+    {
+      "topic": 16,
+      "query": "where do we retry failed operations for the logged-in user state?",
+      "gold": [
+        "billing/session_retry.py",
+        "frontend/session_retry.ts"
+      ],
+      "top3": [
+        "billing/password_retry.py",
+        "billing/refund_retry.py",
+        "billing/refund_retry.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/password_retry.py"
+    },
+    {
+      "topic": 17,
+      "query": "where do we validate incoming records for the logged-in user state?",
+      "gold": [
+        "billing/session_validate.py",
+        "frontend/session_validate.ts"
+      ],
+      "top3": [
+        "billing/session_validate.py",
+        "frontend/refund_invalidate.ts",
+        "billing/session_invalidate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/session_validate.py"
+    },
+    {
+      "topic": 18,
+      "query": "where do we limit excessive traffic for the logged-in user state?",
+      "gold": [
+        "billing/session_rate.py",
+        "frontend/session_rate.ts"
+      ],
+      "top3": [
+        "billing/session_retry.py",
+        "frontend/refund_rate.ts",
+        "billing/session_validate.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/session_retry.py"
+    },
+    {
+      "topic": 19,
+      "query": "where do we audit every change for the logged-in user state?",
+      "gold": [
+        "billing/session_append.py",
+        "frontend/session_append.ts"
+      ],
+      "top3": [
+        "billing/session_validate.py",
+        "frontend/refund_append.ts",
+        "billing/session_invalidate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/session_validate.py"
+    },
+    {
+      "topic": 20,
+      "query": "where do we invalidate cached results for the logged-in user state?",
+      "gold": [
+        "billing/session_invalidate.py",
+        "frontend/session_invalidate.ts"
+      ],
+      "top3": [
+        "billing/refund_invalidate.py",
+        "frontend/search_index_invalidate.ts",
+        "billing/refund_invalidate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/refund_invalidate.py"
+    },
+    {
+      "topic": 21,
+      "query": "where do we retry failed operations for the third-party event callback?",
+      "gold": [
+        "billing/webhook_retry.py",
+        "frontend/webhook_retry.ts"
+      ],
+      "top3": [
+        "billing/refund_retry.py",
+        "billing/session_retry.py",
+        "billing/refund_retry.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/refund_retry.py"
+    },
+    {
+      "topic": 22,
+      "query": "where do we validate incoming records for the third-party event callback?",
+      "gold": [
+        "billing/webhook_validate.py",
+        "frontend/webhook_validate.ts"
+      ],
+      "top3": [
+        "billing/support_033.py",
+        "frontend/refund_invalidate.ts",
+        "billing/support_032.py"
+      ],
+      "recall_at_20": 0.0,
+      "hybrid_top_hit": "billing/support_033.py"
+    },
+    {
+      "topic": 23,
+      "query": "where do we limit excessive traffic for the third-party event callback?",
+      "gold": [
+        "billing/webhook_rate.py",
+        "frontend/webhook_rate.ts"
+      ],
+      "top3": [
+        "billing/webhook_retry.py",
+        "frontend/refund_rate.ts",
+        "billing/session_retry.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/webhook_retry.py"
+    },
+    {
+      "topic": 24,
+      "query": "where do we audit every change for the third-party event callback?",
+      "gold": [
+        "billing/webhook_append.py",
+        "frontend/webhook_append.ts"
+      ],
+      "top3": [
+        "billing/refund_validate.py",
+        "frontend/refund_append.ts",
+        "billing/refund_invalidate.py"
+      ],
+      "recall_at_20": 0.0,
+      "hybrid_top_hit": "billing/refund_validate.py"
+    },
+    {
+      "topic": 25,
+      "query": "where do we invalidate cached results for the third-party event callback?",
+      "gold": [
+        "billing/webhook_invalidate.py",
+        "frontend/webhook_invalidate.ts"
+      ],
+      "top3": [
+        "billing/refund_invalidate.py",
+        "frontend/search_index_invalidate.ts",
+        "billing/refund_invalidate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/refund_invalidate.py"
+    },
+    {
+      "topic": 26,
+      "query": "where do we retry failed operations for the account credentials?",
+      "gold": [
+        "billing/password_retry.py",
+        "frontend/password_retry.ts"
+      ],
+      "top3": [
+        "billing/password_retry.py",
+        "billing/refund_retry.py",
+        "billing/password_retry.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/password_retry.py"
+    },
+    {
+      "topic": 27,
+      "query": "where do we validate incoming records for the account credentials?",
+      "gold": [
+        "billing/password_validate.py",
+        "frontend/password_validate.ts"
+      ],
+      "top3": [
+        "billing/password_validate.py",
+        "frontend/refund_invalidate.ts",
+        "billing/password_validate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/password_validate.py"
+    },
+    {
+      "topic": 28,
+      "query": "where do we limit excessive traffic for the account credentials?",
+      "gold": [
+        "billing/password_rate.py",
+        "frontend/password_rate.ts"
+      ],
+      "top3": [
+        "billing/password_rate.py",
+        "frontend/refund_rate.ts",
+        "billing/password_append.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/password_rate.py"
+    },
+    {
+      "topic": 29,
+      "query": "where do we audit every change for the account credentials?",
+      "gold": [
+        "billing/password_append.py",
+        "frontend/password_append.ts"
+      ],
+      "top3": [
+        "billing/password_append.py",
+        "frontend/refund_append.ts",
+        "billing/password_validate.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/password_append.py"
+    },
+    {
+      "topic": 30,
+      "query": "where do we invalidate cached results for the account credentials?",
+      "gold": [
+        "billing/password_invalidate.py",
+        "frontend/password_invalidate.ts"
+      ],
+      "top3": [
+        "billing/password_invalidate.py",
+        "billing/refund_invalidate.py",
+        "billing/password_invalidate.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/password_invalidate.py"
+    },
+    {
+      "topic": 31,
+      "query": "where do we retry failed operations for the attached files?",
+      "gold": [
+        "billing/upload_retry.py",
+        "frontend/upload_retry.ts"
+      ],
+      "top3": [
+        "billing/upload_retry.py",
+        "billing/refund_retry.py",
+        "billing/refund_retry.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/upload_retry.py"
+    },
+    {
+      "topic": 32,
+      "query": "where do we validate incoming records for the attached files?",
+      "gold": [
+        "billing/upload_validate.py",
+        "frontend/upload_validate.ts"
+      ],
+      "top3": [
+        "billing/upload_validate.py",
+        "frontend/refund_invalidate.ts",
+        "billing/upload_invalidate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/upload_validate.py"
+    },
+    {
+      "topic": 33,
+      "query": "where do we limit excessive traffic for the attached files?",
+      "gold": [
+        "billing/upload_rate.py",
+        "frontend/upload_rate.ts"
+      ],
+      "top3": [
+        "billing/upload_rate.py",
+        "frontend/refund_rate.ts",
+        "billing/upload_append.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/upload_rate.py"
+    },
+    {
+      "topic": 34,
+      "query": "where do we audit every change for the attached files?",
+      "gold": [
+        "billing/upload_append.py",
+        "frontend/upload_append.ts"
+      ],
+      "top3": [
+        "billing/upload_append.py",
+        "frontend/refund_append.ts",
+        "billing/support_012.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/upload_append.py"
+    },
+    {
+      "topic": 35,
+      "query": "where do we invalidate cached results for the attached files?",
+      "gold": [
+        "billing/upload_invalidate.py",
+        "frontend/upload_invalidate.ts"
+      ],
+      "top3": [
+        "billing/upload_invalidate.py",
+        "billing/refund_invalidate.py",
+        "frontend/search_index_invalidate.ts"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/upload_invalidate.py"
+    },
+    {
+      "topic": 36,
+      "query": "where do we retry failed operations for the recurring plan?",
+      "gold": [
+        "billing/subscription_retry.py",
+        "frontend/subscription_retry.ts"
+      ],
+      "top3": [
+        "billing/refund_retry.py",
+        "billing/upload_retry.py",
+        "billing/refund_retry.py"
+      ],
+      "recall_at_20": 0.0,
+      "hybrid_top_hit": "billing/refund_retry.py"
+    },
+    {
+      "topic": 37,
+      "query": "where do we validate incoming records for the recurring plan?",
+      "gold": [
+        "billing/subscription_validate.py",
+        "frontend/subscription_validate.ts"
+      ],
+      "top3": [
+        "billing/refund_validate.py",
+        "frontend/refund_invalidate.ts",
+        "billing/refund_invalidate.py"
+      ],
+      "recall_at_20": 0.0,
+      "hybrid_top_hit": "billing/refund_validate.py"
+    },
+    {
+      "topic": 38,
+      "query": "where do we limit excessive traffic for the recurring plan?",
+      "gold": [
+        "billing/subscription_rate.py",
+        "frontend/subscription_rate.ts"
+      ],
+      "top3": [
+        "billing/session_retry.py",
+        "frontend/refund_rate.ts",
+        "billing/webhook_retry.py"
+      ],
+      "recall_at_20": 0.0,
+      "hybrid_top_hit": "billing/session_retry.py"
+    },
+    {
+      "topic": 39,
+      "query": "where do we audit every change for the recurring plan?",
+      "gold": [
+        "billing/subscription_append.py",
+        "frontend/subscription_append.ts"
+      ],
+      "top3": [
+        "billing/refund_append.py",
+        "frontend/refund_append.ts",
+        "billing/refund_retry.py"
+      ],
+      "recall_at_20": 0.0,
+      "hybrid_top_hit": "billing/refund_append.py"
+    },
+    {
+      "topic": 40,
+      "query": "where do we invalidate cached results for the recurring plan?",
+      "gold": [
+        "billing/subscription_invalidate.py",
+        "frontend/subscription_invalidate.ts"
+      ],
+      "top3": [
+        "billing/refund_invalidate.py",
+        "billing/refund_invalidate.py",
+        "billing/refund_invalidate.py"
+      ],
+      "recall_at_20": 0.0,
+      "hybrid_top_hit": "billing/refund_invalidate.py"
+    },
+    {
+      "topic": 41,
+      "query": "where do we retry failed operations for the lookup catalog?",
+      "gold": [
+        "billing/search_index_retry.py",
+        "frontend/search_index_retry.ts"
+      ],
+      "top3": [
+        "billing/upload_retry.py",
+        "billing/refund_retry.py",
+        "billing/search_index_retry.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/upload_retry.py"
+    },
+    {
+      "topic": 42,
+      "query": "where do we validate incoming records for the lookup catalog?",
+      "gold": [
+        "billing/search_index_validate.py",
+        "frontend/search_index_validate.ts"
+      ],
+      "top3": [
+        "billing/search_index_validate.py",
+        "frontend/refund_invalidate.ts",
+        "billing/search_index_invalidate.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/search_index_validate.py"
+    },
+    {
+      "topic": 43,
+      "query": "where do we limit excessive traffic for the lookup catalog?",
+      "gold": [
+        "billing/search_index_rate.py",
+        "frontend/search_index_rate.ts"
+      ],
+      "top3": [
+        "billing/search_index_append.py",
+        "frontend/refund_rate.ts",
+        "billing/search_index_rate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/search_index_append.py"
+    },
+    {
+      "topic": 44,
+      "query": "where do we audit every change for the lookup catalog?",
+      "gold": [
+        "billing/search_index_append.py",
+        "frontend/search_index_append.ts"
+      ],
+      "top3": [
+        "billing/search_index_validate.py",
+        "frontend/refund_append.ts",
+        "billing/search_index_append.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/search_index_validate.py"
+    },
+    {
+      "topic": 45,
+      "query": "where do we invalidate cached results for the lookup catalog?",
+      "gold": [
+        "billing/search_index_invalidate.py",
+        "frontend/search_index_invalidate.ts"
+      ],
+      "top3": [
+        "billing/refund_invalidate.py",
+        "frontend/search_index_invalidate.ts",
+        "billing/refund_invalidate.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/refund_invalidate.py"
+    },
+    {
+      "topic": 46,
+      "query": "where do we retry failed operations for the messages sent to users?",
+      "gold": [
+        "billing/notification_retry.py",
+        "frontend/notification_retry.ts"
+      ],
+      "top3": [
+        "billing/refund_retry.py",
+        "billing/notification_retry.py",
+        "billing/refund_retry.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/refund_retry.py"
+    },
+    {
+      "topic": 47,
+      "query": "where do we validate incoming records for the messages sent to users?",
+      "gold": [
+        "billing/notification_validate.py",
+        "frontend/notification_validate.ts"
+      ],
+      "top3": [
+        "billing/notification_validate.py",
+        "frontend/refund_invalidate.ts",
+        "billing/notification_invalidate.py"
+      ],
+      "recall_at_20": 0.5,
+      "hybrid_top_hit": "billing/notification_validate.py"
+    },
+    {
+      "topic": 48,
+      "query": "where do we limit excessive traffic for the messages sent to users?",
+      "gold": [
+        "billing/notification_rate.py",
+        "frontend/notification_rate.ts"
+      ],
+      "top3": [
+        "billing/notification_rate.py",
+        "frontend/refund_rate.ts",
+        "billing/notification_rate.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/notification_rate.py"
+    },
+    {
+      "topic": 49,
+      "query": "where do we audit every change for the messages sent to users?",
+      "gold": [
+        "billing/notification_append.py",
+        "frontend/notification_append.ts"
+      ],
+      "top3": [
+        "billing/notification_append.py",
+        "frontend/refund_append.ts",
+        "billing/subscription_append.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/notification_append.py"
+    },
+    {
+      "topic": 50,
+      "query": "where do we invalidate cached results for the messages sent to users?",
+      "gold": [
+        "billing/notification_invalidate.py",
+        "frontend/notification_invalidate.ts"
+      ],
+      "top3": [
+        "billing/notification_invalidate.py",
+        "billing/refund_invalidate.py",
+        "billing/refund_invalidate.py"
+      ],
+      "recall_at_20": 1.0,
+      "hybrid_top_hit": "billing/notification_invalidate.py"
+    }
+  ],
+  "acceptance": {
+    "basis": "any_hit_at_20 (primary), strict both-file recall reported alongside",
+    "hybrid_any_hit_at_20": 0.86,
+    "hybrid_strict_recall_at_20": 0.66,
+    "min_required": 0.8,
+    "hybrid_pass": true,
+    "text_only_baseline": 0.34,
+    "relative_improvement": 1.5294117647058822,
+    "improvement_required": 0.2,
+    "improvement_pass": true
+  }
+}

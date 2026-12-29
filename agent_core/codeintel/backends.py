@@ -13,15 +13,26 @@ from pathlib import PurePosixPath
 from typing import Any
 
 LANGUAGES = {".py": "python", ".pyi": "python", ".js": "javascript", ".jsx": "javascript",
-             ".ts": "typescript", ".tsx": "typescript", ".go": "go", ".rs": "rust",
-             ".java": "java", ".c": "c", ".h": "c", ".cpp": "cpp", ".cs": "csharp"}
+             ".mjs": "javascript", ".cjs": "javascript",
+             ".ts": "typescript", ".tsx": "typescript", ".mts": "typescript", ".cts": "typescript",
+             ".go": "go", ".rs": "rust",
+             ".java": "java", ".c": "c", ".h": "c",
+             ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp",
+             ".cs": "csharp"}
 PARSER_FINGERPRINT = "python-ast-v1"
 
 
 def parser_fingerprint() -> str:
     # AST grammar changes with the interpreter; static manifest extraction is
     # versioned independently even though both currently publish in one batch.
-    return f"{PARSER_FINGERPRINT}:py{sys.version_info.major}.{sys.version_info.minor}:manifests-v2:module-boundaries-v1"
+    # The tree-sitter stamp flips when the optional grammars change, which
+    # atomically re-queues every file through the store's fingerprint-mismatch path.
+    from agent_core.codeintel.parsers import treesitter_fingerprint
+
+    return (
+        f"{PARSER_FINGERPRINT}:py{sys.version_info.major}.{sys.version_info.minor}"
+        f":manifests-v2:module-boundaries-v1:{treesitter_fingerprint()}"
+    )
 
 
 def language(path: str) -> str:
@@ -101,6 +112,26 @@ def python_structure(text: str) -> tuple[list[dict[str, Any]], list[dict[str, An
 
     Visitor().visit(tree)
     return symbols, edges
+
+
+def structure(path: str, text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]] | None:
+    """Structural extraction for the file's language; None when text-only.
+
+    Python uses the stdlib AST extractor. Other indexed languages use the optional
+    tree-sitter grammars; a fully unparseable file raises ``SyntaxError`` so the
+    caller degrades it to ``text_only`` exactly like a Python parse failure.
+    Manifests (language "text") return None and stay on the manifest extractor.
+    """
+    if language(path) == "python":
+        return python_structure(text)
+    from agent_core.codeintel.parsers import treesitter_structure
+
+    result = treesitter_structure(path, text)
+    if result is None:
+        return None
+    if result.had_error and not result.symbols and not result.edges:
+        raise SyntaxError("treesitter_parse_failed")
+    return result.symbols, result.edges
 
 
 def manifest_links(path: str, text: str) -> list[dict[str, Any]]:

@@ -18,6 +18,18 @@ class CodeIntelConfig:
     maintain: bool = True
     # OS-level change events (watchdog); periodic reconciliation is the fallback.
     watch: bool = True
+    # Recursive root watch (one watch covers the tree; VCS/dependency dirs are
+    # denylisted). False restores the legacy per-directory scheduling, capped
+    # by watch_max_dirs.
+    watch_recursive: bool = True
+    # Per-directory watch budget in non-recursive mode (inotify handle cap on
+    # Linux is the usual constraint); deeper directories fall back to periodic
+    # reconciliation.
+    watch_max_dirs: int = 512
+    # Skip FTS content for files larger than this (bytes); 0 = index everything.
+    # Symbols/edges are always extracted; large-file text stays searchable via
+    # symbol/path queries and its coverage is declared.
+    fts_max_file_bytes: int = 0
     reconcile_seconds: float = 60.0
     query_seconds: float = 5.0
     maintenance_seconds: float = 0.25
@@ -34,6 +46,13 @@ class CodeIntelConfig:
     max_shards: int = 4
     cache_entries: int = 128
     max_index_bytes: int = 8 * 1024 * 1024 * 1024
+    # Parallel parse workers for large builds. 0 = auto (min(cpu-1, 8));
+    # 1 = force the serial drain (rollback); N = explicit pool size.
+    build_workers: int = 0
+    # Opt-in semantic index: embed symbol/file chunks with the memory BGE-M3
+    # bundle after the structural drain, enabling code_search kind="semantic".
+    semantic_index: bool = False
+    semantic_max_mb: int = 256
     # Workspace-relative roots, not directory names at arbitrary depths.
     exclude_paths: tuple[str, ...] = DEFAULT_EXCLUDE_PATHS
 
@@ -66,6 +85,18 @@ class CodeIntelConfig:
             elif isinstance(default, bool):
                 if not isinstance(value, bool):
                     raise ValueError(f"codeintel.{field.name} must be boolean")
+            elif field.name == "fts_max_file_bytes":
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError("codeintel.fts_max_file_bytes must be an integer >= 0")
+                value = int(value)
+                if value < 0:
+                    raise ValueError("codeintel.fts_max_file_bytes must be >= 0")
+            elif field.name == "build_workers":
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError("codeintel.build_workers must be an integer >= 0")
+                value = int(value)
+                if value < 0 or value > 64:
+                    raise ValueError("codeintel.build_workers must be between 0 and 64")
             else:
                 if isinstance(value, bool):
                     raise ValueError(f"codeintel.{field.name} must be numeric")
