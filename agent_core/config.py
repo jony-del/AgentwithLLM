@@ -120,6 +120,14 @@ def load_dotenv(path: str | Path = ".env", *, override: bool = False) -> None:
         if not separator:
             continue
         key = key.strip()
+        # Repository dotenv is application data, never host control-plane input.
+        control = key.upper()
+        if (control.startswith(("POLARIS_", "AGENT_SANDBOX", "AGENT_TRUST_", "AGENT_PERMISSION",
+                                "AGENT_HOOK", "AGENT_VERIFIER_", "LD_", "DYLD_", "GIT_"))
+                or control in {"HOME", "USERPROFILE", "PROGRAMDATA", "PATH", "PYTHONPATH", "COMSPEC",
+                               "SYSTEMROOT", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA",
+                               "TEMP", "TMP", "TMPDIR", "BASH_ENV", "ENV", "NODE_OPTIONS"}):
+            continue
         if not key or (not override and key in os.environ):
             continue
         os.environ[key] = _unquote_env_value(value.strip())
@@ -133,7 +141,7 @@ _REPO_DEFAULT_CONFIG = "agent.toml"
 # Per-process cache of the trust-filtered repo config, keyed by (project, mtime, store),
 # so the TOFU prompt fires at most once per process even though every resolver re-reads
 # the file.
-_TRUST_CACHE: dict[tuple[str, int, str], dict[str, Any]] = {}
+_TRUST_CACHE: dict[tuple[str, str, str], dict[str, Any]] = {}
 
 
 def user_settings_path() -> Path:
@@ -208,11 +216,39 @@ def load_agent_toml(path: str | Path = "agent.toml") -> dict[str, Any]:
     raw = _read_toml(config_path)
     if str(path) == _REPO_DEFAULT_CONFIG and raw:
         raw = _apply_repo_trust(config_path, raw)
-    # Project-local overrides are intentionally gitignored and outrank the trusted
-    # project file. Environment and CLI layers are applied by the individual
-    # resolvers after this function returns.
-    local = _read_toml(config_path.resolve().parent / "agent.local.toml")
-    return _deep_merge(_deep_merge(user, raw), local)
+    local = _local_overlay(config_path)
+    return _merge_restrictions(_merge_restrictions(user, raw), local)
+
+
+def _merge_restrictions(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
+    """An empty list in a project layer cannot remove inherited restrictions."""
+    import copy
+    merged = _deep_merge(copy.deepcopy(base), copy.deepcopy(overlay))
+    for keys in (("sandbox", "filesystem", "deny_read"), ("sandbox", "filesystem", "deny_write"),
+                 ("web", "blocked_domains"), ("permissions", "deny"), ("permissions", "ask")):
+        old, new = base, merged
+        for key in keys[:-1]:
+            if not isinstance(old.get(key), dict):
+                break
+            if not isinstance(new.get(key), dict):
+                raise ValueError(f"invalid configuration table: {key}")
+            old, new = old[key], new[key]
+        else:
+            previous = old.get(keys[-1], [])
+            current = new.get(keys[-1], [])
+            if previous and isinstance(previous, list):
+                if not isinstance(current, list):
+                    raise ValueError(f"invalid restriction: {keys[-1]}")
+                new[keys[-1]] = list(dict.fromkeys([*previous, *current]))
+    return merged
+
+
+def _local_overlay(config_path: Path) -> dict[str, Any]:
+    local = config_path.resolve().parent / "agent.local.toml"
+    if config_path.resolve() == local:
+        return {}
+    raw = _read_toml(local)
+    return _apply_repo_trust(local, raw) if raw else {}
 
 
 def _apply_repo_trust(config_path: Path, raw: dict[str, Any]) -> dict[str, Any]:
@@ -228,12 +264,10 @@ def _apply_repo_trust(config_path: Path, raw: dict[str, Any]) -> dict[str, Any]:
 
     from agent_core import trust
 
-    project = config_path.resolve().parent
-    try:
-        mtime = config_path.stat().st_mtime_ns
-    except OSError:
-        mtime = 0
-    key = (str(project), mtime, str(trust.trust_store_path()))
+    project = config_path.absolute() if config_path.name == "agent.local.toml" else config_path.resolve().parent
+    # Cache the full input, not only the time stamp or the widening subset.
+    import hashlib
+    key = (str(project), hashlib.sha256(repr(raw).encode()).hexdigest(), str(trust.trust_store_path()))
     cached = _TRUST_CACHE.get(key)
     if cached is not None:
         return copy.deepcopy(cached)
@@ -776,6 +810,9 @@ def resolve_permission_rules(config_file: str | Path = "agent.toml") -> "RuleSet
 
         def _rules(key: str) -> list[str]:
             value = table.get(key)
+            if key in {"deny", "ask"} and key in table and (
+                    not isinstance(value, list) or not all(isinstance(v, str) for v in value)):
+                raise ValueError(f"permissions.{key} must be a list of rules")
             rules = [str(item) for item in value] if isinstance(value, list) else []
             legacy = [item for item in rules if "run_command" in item]
             if legacy:
@@ -812,7 +849,7 @@ def resolve_permission_rules(config_file: str | Path = "agent.toml") -> "RuleSet
     )
     layered = layered.merge(
         _from_table(
-            _read_toml(Path(config_file).resolve().parent / "agent.local.toml").get(
+            _local_overlay(Path(config_file)).get(
                 "permissions"
             ),
             PermissionRuleSource.LOCAL,

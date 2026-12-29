@@ -43,7 +43,10 @@ def update_local_table(
     """Atomically update simple keys in one TOML table without touching other tables."""
 
     root = Path(workspace).resolve()
-    return update_toml_table(root / "agent.local.toml", table, values)
+    path = root / "agent.local.toml"
+    if path.is_symlink():
+        raise LocalConfigError("Refusing to update a linked local configuration")
+    return update_toml_table(path, table, values)
 
 
 def update_toml_table(path: str | Path, table: str, values: dict[str, Any]) -> Path:
@@ -99,6 +102,10 @@ def update_toml_table(path: str | Path, table: str, values: dict[str, Any]) -> P
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
+        if path.name == "agent.local.toml":
+            from agent_core.permission_store import _record_project_trust
+
+            _record_project_trust(path, original, updated)
     finally:
         try:
             temporary.unlink()

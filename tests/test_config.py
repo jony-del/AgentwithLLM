@@ -78,6 +78,9 @@ def test_agent_local_toml_outranks_project_and_user(tmp_path: Path, monkeypatch)
     local.write_text('model = "local"\n[output]\neffort = "high"\n', encoding="utf-8")
     monkeypatch.setenv("POLARIS_SETTINGS_PATH", str(settings))
 
+    # Explicit project selection does not implicitly approve a neighboring overlay.
+    from agent_core.trust import TrustStore, fingerprint
+    TrustStore().record(local, fingerprint({"model": "local"}))
     loaded = load_agent_toml(project)
 
     assert loaded["model"] == "local"
@@ -214,6 +217,9 @@ def test_podman_autostart_defaults_and_local_override(tmp_path: Path, monkeypatc
         '[sandbox.container]\nauto_start_machine = true\npodman_machine_name = "my-machine"\n',
         encoding="utf-8",
     )
+    from agent_core.trust import TrustStore, fingerprint
+    TrustStore().record(tmp_path / "agent.local.toml", fingerprint({
+        "sandbox.container.auto_start_machine": True, "sandbox.container.podman_machine_name": "my-machine"}))
     config = resolve_sandbox_config(config_file)
     assert config.container.auto_start_machine is True
     assert config.container.podman_machine_name == "my-machine"
@@ -239,10 +245,12 @@ def test_resolve_permission_rules_from_toml(tmp_path: Path) -> None:
         """,
         encoding="utf-8",
     )
+    with pytest.raises(ValueError, match="invalid restrictive"):
+        resolve_permission_rules(config_file)
+    config_file.write_text(config_file.read_text(encoding="utf-8").replace(', "bad("', ''), encoding="utf-8")
     rules = resolve_permission_rules(config_file)
     assert rules.allow_matches("bash", {"command": "git status"})
     assert rules.deny_matches("bash", {"command": "rm x"})
-    # The unparseable "bad(" entry was dropped, not raised.
     assert len(rules.deny) == 1
     matched = rules.allow_match("bash", {"command": "git status"})
     assert matched is not None and matched.source is PermissionRuleSource.USER

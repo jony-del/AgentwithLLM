@@ -1540,7 +1540,8 @@ class PluginManager:
         except RuntimeError:
             settings = Path("__no_user_plugin_settings__")
         user = _read_plugin_list(settings, "enabled")
-        local = _read_plugin_list(self.workspace / "agent.local.toml", "enabled")
+        enabled = self._local_plugins_table().get("enabled", [])
+        local = [v for v in enabled if isinstance(v, str)] if isinstance(enabled, list) else []
         disabled = set(
             _read_plugin_list(self.workspace / "agent.local.toml", "disabled")
         )
@@ -1553,16 +1554,7 @@ class PluginManager:
     def component_selections(self) -> dict[str, tuple[str, ...]]:
         """Return per-project component filters; absence preserves legacy all-components."""
 
-        path = self.workspace / "agent.local.toml"
-        if not path.is_file():
-            return {}
-        try:
-            import tomllib
-
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            return {}
-        plugins = data.get("plugins")
+        plugins = self._local_plugins_table()
         raw = plugins.get("components", {}) if isinstance(plugins, dict) else {}
         if not isinstance(raw, dict):
             return {}
@@ -1577,16 +1569,7 @@ class PluginManager:
         return result
 
     def hook_selections(self) -> dict[str, tuple[str, ...]]:
-        path = self.workspace / "agent.local.toml"
-        if not path.is_file():
-            return {}
-        try:
-            import tomllib
-
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            return {}
-        plugins = data.get("plugins")
+        plugins = self._local_plugins_table()
         raw = plugins.get("allowed_hooks", {}) if isinstance(plugins, dict) else {}
         if not isinstance(raw, dict):
             return {}
@@ -1597,16 +1580,9 @@ class PluginManager:
         }
 
     def _local_plugins_table(self) -> dict[str, Any]:
-        path = self.workspace / "agent.local.toml"
-        if not path.is_file():
-            return {}
-        try:
-            import tomllib
+        from agent_core.config import _local_overlay
 
-            data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError):
-            return {}
-        plugins = data.get("plugins")
+        plugins = _local_overlay(self.workspace / "agent.toml").get("plugins")
         return plugins if isinstance(plugins, dict) else {}
 
     def permission_hook_selections(self) -> dict[str, tuple[str, ...]]:

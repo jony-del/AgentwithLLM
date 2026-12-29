@@ -154,6 +154,8 @@ TRUST_MATRIX: tuple[TrustRule, ...] = (
         "hooks.prompt_validation.neutralize_framing",
         _is_false,
     ),
+    TrustRule(("sandbox", "enabled"), "sandbox.enabled", _is_false),
+    TrustRule(("sandbox", "backend"), "sandbox.backend", _present),
     TrustRule(("sandbox", "excluded_commands"), "sandbox.excluded_commands", _present),
     TrustRule(
         ("sandbox", "auto_allow_command_if_sandboxed"),

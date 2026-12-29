@@ -62,8 +62,8 @@ def persist_allow_rules(
                 temporary.unlink()
             except FileNotFoundError:
                 pass
-    if destination is PermissionDestination.PROJECT:
-        _record_project_trust(path)
+    if destination in {PermissionDestination.PROJECT, PermissionDestination.LOCAL}:
+        _record_project_trust(path, original, updated)
     return path
 
 
@@ -188,18 +188,17 @@ def _toml_value_end(text: str, start: int) -> int:
     raise PermissionPersistenceError("unterminated permissions.allow array")
 
 
-def _record_project_trust(path: Path) -> None:
+def _record_project_trust(path: Path, original: str, updated: str) -> None:
     try:
         import tomllib
 
         from agent_core.trust import TrustStore, fingerprint, widening_subset
 
-        raw = tomllib.loads(path.read_text(encoding="utf-8"))
-        subset = widening_subset(raw)
-        # The permission dialog authorizes the allow-rule change, not unrelated
-        # repo-controlled hooks/MCP/sandbox relaxations. Never launder those into trust.
-        if set(subset) == {"permissions.allow"}:
-            TrustStore().record(path.resolve().parent, fingerprint(subset))
+        project = path.absolute() if path.name == "agent.local.toml" else path.resolve().parent
+        store = TrustStore()
+        before = widening_subset(tomllib.loads(original))
+        if not before or store.status(project, fingerprint(before)) == "trusted":
+            store.record(project, fingerprint(widening_subset(tomllib.loads(updated))))
     except (OSError, ValueError):
         # The permission rule itself is already safely persisted. Trust recording is
         # best effort and the normal TOFU layer will fail closed on the next load.
